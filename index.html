@@ -25018,6 +25018,8 @@
                       <span id="con-prog-counts">0 / 0</span>
                       <span id="con-prog-file" class="muted" style="font-weight:500;">Ready</span>
                     </div>
+                    <div id="con-prog-errors" hidden style="padding:7px 10px;border-radius:7px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:11.5px;display:flex;flex-direction:column;gap:4px;"></div>
+                    <div id="con-prog-alert" hidden style="padding:9px 11px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:12px;display:flex;flex-direction:column;gap:6px;"></div>
                   </div>
                 </div>
               `}
@@ -25056,6 +25058,8 @@
         const progBar = overlay.querySelector('#con-prog-bar');
         const progCounts = overlay.querySelector('#con-prog-counts');
         const progFile = overlay.querySelector('#con-prog-file');
+        const progErrors = overlay.querySelector('#con-prog-errors');
+        const progAlert = overlay.querySelector('#con-prog-alert');
 
         const getCurrentPlan = () => {
           const sources = {};
@@ -25101,10 +25105,18 @@
         pauseBtn.onclick = () => {
           paused = !paused;
           pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+          if (!paused && progAlert) {
+            progAlert.hidden = true;
+            progAlert.innerHTML = '';
+          }
         };
         stopBtn.onclick = () => {
           stopRequested = true;
           paused = false;
+          if (progAlert) {
+            progAlert.hidden = true;
+            progAlert.innerHTML = '';
+          }
           stopBtn.disabled = true;
           stopBtn.textContent = 'Stopping...';
         };
@@ -25178,11 +25190,83 @@
           const driveUtil = window.DriveSyncUtil;
 
           let driveToken = '';
+          let driveTokenFetchedAt = 0;
           let odToken = '';
+          let odTokenFetchedAt = 0;
           let srcLocalHandle = null;
           let srcNasHandle = null;
           const srcNasHandlesByShare = new Map();
           let gdTargetRootId = '';
+
+          const driveScope = (useGdDest || actionMode === 'move')
+            ? 'https://www.googleapis.com/auth/drive'
+            : 'https://www.googleapis.com/auth/drive.readonly';
+
+          const trySilentRefreshDriveToken = async () => {
+            try {
+              const settings = hub && hub.getCloudSettings ? hub.getCloudSettings() : {};
+              const cid = String(settings.googleClientId || '').trim();
+              if (!cid || !hub || typeof hub.tryRefreshGoogleTokenSilently !== 'function') return false;
+              const fresh = await hub.tryRefreshGoogleTokenSilently(cid, driveScope);
+              if (fresh) {
+                driveToken = fresh;
+                driveTokenFetchedAt = Date.now();
+                return true;
+              }
+            } catch (_) {}
+            return false;
+          };
+
+          const withDriveTokenRetry = async (fn) => {
+            if (driveTokenFetchedAt > 0 && Date.now() - driveTokenFetchedAt > 45 * 60 * 1000) {
+              await trySilentRefreshDriveToken();
+            }
+            try {
+              return await fn(driveToken);
+            } catch (err) {
+              const msg = String((err && err.message) || err || '');
+              if ((err && err.status === 401) || /\b401\b|session expired|Invalid Credentials/i.test(msg)) {
+                const refreshed = await trySilentRefreshDriveToken();
+                if (refreshed) {
+                  return await fn(driveToken);
+                }
+                const reauthErr = err instanceof Error ? err : new Error(msg);
+                reauthErr.needsGoogleReauth = true;
+                throw reauthErr;
+              }
+              throw err;
+            }
+          };
+
+          const withOneDriveRetry = async (fn) => {
+            try {
+              return await fn(odToken);
+            } catch (err) {
+              const msg = String((err && err.message) || err || '');
+              if ((err && err.status === 401) || /\b401\b|session expired|InvalidAuthenticationToken/i.test(msg)) {
+                if (hub && typeof hub.tryRefreshOneDriveTokenSilently === 'function') {
+                  try {
+                    const settings = hub.getCloudSettings ? hub.getCloudSettings() : {};
+                    const cid = String(settings.microsoftClientId || '').trim();
+                    const tenant = settings.microsoftTenant || 'consumers';
+                    const fresh = await hub.tryRefreshOneDriveTokenSilently(cid, {
+                      tenant,
+                      scope: actionMode === 'move' ? 'Files.ReadWrite User.Read' : 'Files.Read User.Read'
+                    });
+                    if (fresh) {
+                      odToken = fresh;
+                      odTokenFetchedAt = Date.now();
+                      return await fn(odToken);
+                    }
+                  } catch (_) {}
+                }
+                const reauthErr = err instanceof Error ? err : new Error(msg);
+                reauthErr.needsOneDriveReauth = true;
+                throw reauthErr;
+              }
+              throw err;
+            }
+          };
 
           const needsGdToken = useGdDest || plan.uniqueItems.some((x) => x.source === 'gdrive');
           const needsOdToken = plan.uniqueItems.some((x) => x.source === 'onedrive' && x.rec && !x.rec.isLocalDiskCopy && x.rec.cloudId);
@@ -25196,11 +25280,13 @@
               driveToken = (useGdDest || actionMode === 'move')
                 ? await ensureGoogleDriveWriteToken(false)
                 : await ensureGoogleDriveToken(false);
+              driveTokenFetchedAt = Date.now();
             }
             if (needsOdToken) {
               odToken = (actionMode === 'move')
                 ? await ensureOneDriveWriteToken()
                 : await ensureOneDriveReadToken(false);
+              odTokenFetchedAt = Date.now();
             }
             if (needsLocalDisk) {
               srcLocalHandle = await ensureWritableLocalFolderHandle(photoLibraryIndex.localFolderName || rootFolderName || '');
@@ -25218,7 +25304,9 @@
               }
             }
             if (useGdDest) {
-              gdTargetRootId = await driveUtil.ensureDriveFolderPath(driveToken, 'root', [safeSeg(gdFolderName, 'Family_History_Unique_Master')], new Map(), new Map());
+              gdTargetRootId = await withDriveTokenRetry((tok) =>
+                driveUtil.ensureDriveFolderPath(tok, 'root', [safeSeg(gdFolderName, 'Family_History_Unique_Master')], new Map(), new Map())
+              );
             }
           } catch (prepErr) {
             notify(`Transfer setup cancelled: ${prepErr && prepErr.message ? prepErr.message : prepErr}`);
@@ -25237,6 +25325,14 @@
           stopBtn.textContent = '⏹ Stop';
           csvBtn.hidden = true;
           progWrap.hidden = false;
+          if (progErrors) {
+            progErrors.hidden = true;
+            progErrors.innerHTML = '';
+          }
+          if (progAlert) {
+            progAlert.hidden = true;
+            progAlert.innerHTML = '';
+          }
 
           const nasDirCache = new Map();
           const nasFilesCache = new Map();
@@ -25293,29 +25389,13 @@
               return await res.fileHandle.getFile();
             }
             if (entry.source === 'gdrive') {
-              try {
-                return await hub.downloadGoogleDriveFile(driveToken, entry.rec);
-              } catch (e) {
-                if (String(e && e.message || '').includes('session expired')) {
-                  driveToken = (useGdDest || actionMode === 'move') ? await ensureGoogleDriveWriteToken(true) : await ensureGoogleDriveToken(true);
-                  return await hub.downloadGoogleDriveFile(driveToken, entry.rec);
-                }
-                throw e;
-              }
+              return await withDriveTokenRetry((tok) => hub.downloadGoogleDriveFile(tok, entry.rec));
             }
             if (entry.source === 'onedrive') {
               if (entry.rec && entry.rec.isLocalDiskCopy) {
                 throw new Error('Local PC OneDrive folder needs live File handle (re-pick folder in this session to copy its bytes).');
               }
-              try {
-                return await hub.downloadOneDriveFile(odToken, entry.rec);
-              } catch (e) {
-                if (String(e && e.message || '').includes('session expired')) {
-                  odToken = actionMode === 'move' ? await ensureOneDriveWriteToken() : await ensureOneDriveReadToken(true);
-                  return await hub.downloadOneDriveFile(odToken, entry.rec);
-                }
-                throw e;
-              }
+              return await withOneDriveRetry((tok) => hub.downloadOneDriveFile(tok, entry.rec));
             }
             if (entry.source === 'gphotos') {
               if (entry.rec && entry.rec.thumbnailLink) {
@@ -25339,7 +25419,111 @@
           const movedRemoveOd = new Set();
           const movedRemoveLocal = new Set();
           const movedRemoveNas = new Set();
+          const errorCounts = new Map();
+          let consecutiveFailures = 0;
           let lastUiAt = 0;
+
+          const normalizeErrReason = (err) => {
+            const raw = String((err && err.message) ? err.message : (err || 'Unknown error')).trim();
+            if (/storageQuotaExceeded|quota has been exceeded/i.test(raw)) {
+              return 'Google Drive storage full (quota exceeded)';
+            }
+            if (/userRateLimitExceeded|rateLimitExceeded|\b429\b/i.test(raw)) {
+              return 'Google Drive rate limit (too many requests)';
+            }
+            if ((err && err.needsGoogleReauth) || /Google Drive session expired|Invalid Credentials|\b401\b/i.test(raw)) {
+              return 'Google Drive session expired (401)';
+            }
+            if ((err && err.needsOneDriveReauth) || /OneDrive session expired|InvalidAuthenticationToken/i.test(raw)) {
+              return 'OneDrive session expired (needs sign-in)';
+            }
+            if (/NotFoundError|could not be found|A requested file or directory could not be found/i.test(raw)) {
+              return 'File not found in selected source folder (moved/renamed or wrong root picked)';
+            }
+            if (/NotAllowedError|SecurityError/i.test(raw)) {
+              return 'Browser denied permission to read source or destination folder';
+            }
+            const cleaned = raw.replace(/\s+/g, ' ');
+            return cleaned.length > 110 ? `${cleaned.slice(0, 107)}...` : cleaned;
+          };
+
+          const renderErrorSummary = () => {
+            if (!progErrors) return;
+            if (failed === 0 || errorCounts.size === 0) {
+              progErrors.hidden = true;
+              progErrors.innerHTML = '';
+              return;
+            }
+            const top = Array.from(errorCounts.entries())
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 3);
+            const itemsHtml = top.map(([reason, cnt]) => (
+              `<div><strong>${cnt.toLocaleString()}×</strong> ${esc(reason)}</div>`
+            )).join('');
+            progErrors.hidden = false;
+            progErrors.innerHTML = `
+              <div style="font-weight:700;">⚠️ Top failure reason${top.length === 1 ? '' : 's'} (click ⏹ Stop anytime &amp; Download CSV Report for full file list):</div>
+              ${itemsHtml}
+            `;
+          };
+
+          const showPauseAlert = (message, { reauthProvider = '' } = {}) => {
+            paused = true;
+            pauseBtn.textContent = '▶ Resume';
+            if (!progAlert) return;
+            let actionHtml = '<button type="button" class="btn sm primary" id="btn-con-alert-resume">▶ Resume Transfer</button>';
+            if (reauthProvider === 'google') {
+              actionHtml = '<button type="button" class="btn sm primary" id="btn-con-alert-reauth">🔑 Re-Sign In to Google Drive &amp; Resume</button>';
+            } else if (reauthProvider === 'onedrive') {
+              actionHtml = '<button type="button" class="btn sm primary" id="btn-con-alert-reauth">🔑 Re-Sign In to OneDrive &amp; Resume</button>';
+            }
+            progAlert.hidden = false;
+            progAlert.innerHTML = `
+              <div><strong>⏸ Transfer Paused:</strong> ${esc(message)}</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">${actionHtml}</div>
+            `;
+            const reauthBtn = progAlert.querySelector('#btn-con-alert-reauth');
+            if (reauthBtn) {
+              reauthBtn.onclick = async () => {
+                reauthBtn.disabled = true;
+                reauthBtn.textContent = 'Signing in...';
+                try {
+                  if (reauthProvider === 'google') {
+                    driveToken = (useGdDest || actionMode === 'move')
+                      ? await ensureGoogleDriveWriteToken(true)
+                      : await ensureGoogleDriveToken(true);
+                    driveTokenFetchedAt = Date.now();
+                  } else if (reauthProvider === 'onedrive') {
+                    odToken = actionMode === 'move'
+                      ? await ensureOneDriveWriteToken()
+                      : await ensureOneDriveReadToken(true);
+                    odTokenFetchedAt = Date.now();
+                  }
+                  consecutiveFailures = 0;
+                  progAlert.hidden = true;
+                  progAlert.innerHTML = '';
+                  paused = false;
+                  pauseBtn.textContent = '⏸ Pause';
+                } catch (authErr) {
+                  reauthBtn.disabled = false;
+                  reauthBtn.textContent = reauthProvider === 'google'
+                    ? '🔑 Re-Sign In to Google Drive & Resume'
+                    : '🔑 Re-Sign In to OneDrive & Resume';
+                  notify(`Sign-in did not complete: ${authErr && authErr.message ? authErr.message : authErr}`);
+                }
+              };
+            }
+            const resBtn = progAlert.querySelector('#btn-con-alert-resume');
+            if (resBtn) {
+              resBtn.onclick = () => {
+                consecutiveFailures = 0;
+                progAlert.hidden = true;
+                progAlert.innerHTML = '';
+                paused = false;
+                pauseBtn.textContent = '⏸ Pause';
+              };
+            }
+          };
 
           try {
             for (let i = 0; i < total; i++) {
@@ -25375,9 +25559,14 @@
                   if (skipAlreadyInDrive && entry.source === 'gdrive') {
                     gdNeedsWrite = false;
                   } else {
-                    gdFolderId = await driveUtil.ensureDriveFolderPath(driveToken, gdTargetRootId, destInfo.dirParts, gdFolderCache, gdFolderPromiseCache);
+                    gdFolderId = await withDriveTokenRetry((tok) =>
+                      driveUtil.ensureDriveFolderPath(tok, gdTargetRootId, destInfo.dirParts, gdFolderCache, gdFolderPromiseCache)
+                    );
                     if (!gdFilesCache.has(gdFolderId)) {
-                      gdFilesCache.set(gdFolderId, await driveUtil.listDriveFolderFilesMap(driveToken, gdFolderId));
+                      const folderFiles = await withDriveTokenRetry((tok) =>
+                        driveUtil.listDriveFolderFilesMap(tok, gdFolderId)
+                      );
+                      gdFilesCache.set(gdFolderId, folderFiles);
                     }
                     gdFilesMap = gdFilesCache.get(gdFolderId);
                     const existingGd = gdFilesMap.get(destInfo.fileName.toLowerCase());
@@ -25392,6 +25581,7 @@
 
                 if (!nasNeedsWrite && !gdNeedsWrite) {
                   skipped++;
+                  consecutiveFailures = 0;
                   reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, 'Skipped', 'Already present at destination']);
                 } else {
                   const fileObj = await readEntryFile(entry);
@@ -25407,7 +25597,9 @@
                   }
                   if (gdNeedsWrite && gdFolderId) {
                     const gdRel = [...destInfo.dirParts, gdTargetName].join('/');
-                    const up = await driveUtil.uploadFileToDrive(driveToken, gdTargetRootId, gdRel, fileObj, gdFolderCache, gdFolderPromiseCache);
+                    const up = await withDriveTokenRetry((tok) =>
+                      driveUtil.uploadFileToDrive(tok, gdTargetRootId, gdRel, fileObj, gdFolderCache, gdFolderPromiseCache)
+                    );
                     if (gdFilesMap && up && up.id) {
                       gdFilesMap.set(gdTargetName.toLowerCase(), {
                         id: up.id,
@@ -25424,10 +25616,14 @@
                     const sameLocalDest = entry.source === 'local' && useNasDest && srcLocalHandle && destDirHandle && await srcLocalHandle.isSameEntry(destDirHandle).catch(() => false) && layoutMode === 'source_path';
                     const sameNasDest = entry.source === 'nas' && useNasDest && moveNasHandle && destDirHandle && await moveNasHandle.isSameEntry(destDirHandle).catch(() => false) && layoutMode === 'source_path';
                     if (entry.source === 'gdrive' && !(useGdDest && skipAlreadyInDrive)) {
-                      await driveUtil.trashDriveFile(driveToken, entry.rec.cloudId || entry.rec.id);
+                      await withDriveTokenRetry((tok) =>
+                        driveUtil.trashDriveFile(tok, entry.rec.cloudId || entry.rec.id)
+                      );
                       movedRemoveDrive.add(String(entry.rec.cloudId || entry.rec.id));
                     } else if (entry.source === 'onedrive' && !entry.rec.isLocalDiskCopy && entry.rec.cloudId) {
-                      await hub.deleteOneDriveFile(odToken, entry.rec.cloudId);
+                      await withOneDriveRetry((tok) =>
+                        hub.deleteOneDriveFile(tok, entry.rec.cloudId)
+                      );
                       movedRemoveOd.add(String(entry.rec.cloudId));
                     } else if (entry.source === 'local' && srcLocalHandle && !sameLocalDest) {
                       await applyLocalDiskAction(entry.rec, 'delete', '', srcLocalHandle);
@@ -25438,22 +25634,44 @@
                     }
                   }
                   transferred++;
+                  consecutiveFailures = 0;
                   bytesMoved += Number(fileObj.size) || Number(entry.size) || 0;
                   reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, actionMode === 'move' ? 'Moved' : 'Copied', fmtBytes(fileObj.size || entry.size)]);
                 }
               } catch (itemErr) {
-                failed++;
-                reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, 'Failed', itemErr && itemErr.message ? itemErr.message : String(itemErr)]);
+                const rawErrMsg = itemErr && itemErr.message ? itemErr.message : String(itemErr);
+                if (itemErr && itemErr.needsGoogleReauth) {
+                  i--;
+                  showPauseAlert('Google Drive login expired after ~1 hour and silent refresh was blocked by the browser. Click below to re-sign in and automatically continue right where you left off.', { reauthProvider: 'google' });
+                } else if (itemErr && itemErr.needsOneDriveReauth) {
+                  i--;
+                  showPauseAlert('Microsoft OneDrive login expired. Click below to re-sign in and automatically continue right where you left off.', { reauthProvider: 'onedrive' });
+                } else if (/storageQuotaExceeded|quota has been exceeded/i.test(rawErrMsg)) {
+                  i--;
+                  showPauseAlert('Your Google Drive storage is full! Free up space in Google Drive (or click Stop and switch Destination to NAS / Local Folder instead).');
+                } else {
+                  failed++;
+                  consecutiveFailures++;
+                  const reason = normalizeErrReason(itemErr);
+                  errorCounts.set(reason, (errorCounts.get(reason) || 0) + 1);
+                  reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, 'Failed', rawErrMsg]);
+                  renderErrorSummary();
+                  if (consecutiveFailures >= 25) {
+                    consecutiveFailures = 0;
+                    showPauseAlert(`Auto-paused after 25 consecutive failures so remaining photos are not burned through. Top error: ${reason}`);
+                  }
+                }
               }
 
               const now = Date.now();
-              if (now - lastUiAt > 150 || i === total - 1) {
+              if (now - lastUiAt > 150 || paused || i === total - 1) {
                 lastUiAt = now;
-                const pct = Math.max(2, Math.round(((i + 1) / total) * 100));
+                const doneCount = Math.min(total, Math.max(0, i + 1));
+                const pct = Math.max(2, Math.round((doneCount / total) * 100));
                 progBar.style.width = `${pct}%`;
-                progCounts.textContent = `${(i + 1).toLocaleString()} / ${total.toLocaleString()} · ${transferred.toLocaleString()} copied · ${skipped.toLocaleString()} skipped · ${failed.toLocaleString()} failed (${fmtBytes(bytesMoved)})`;
-                progFile.textContent = entry.name;
-                await new Promise((r) => setTimeout(r, 0));
+                progCounts.textContent = `${doneCount.toLocaleString()} / ${total.toLocaleString()} · ${transferred.toLocaleString()} copied · ${skipped.toLocaleString()} skipped · ${failed.toLocaleString()} failed (${fmtBytes(bytesMoved)})`;
+                progFile.textContent = paused ? `Paused at ${entry.name}` : entry.name;
+                await yieldEventLoop();
               }
             }
           } finally {
