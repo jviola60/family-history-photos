@@ -8,57 +8,85 @@ export async function scanDriveFolderAllFiles(token, folderId = 'root', folderNa
   const results = [];
   const queue = [{ id: folderId, relPrefix: '' }];
   let foldersScanned = 0;
+  let activeWorkers = 0;
+  const waiters = [];
+  const wakeWaiters = () => {
+    while (waiters.length > 0) {
+      const w = waiters.shift();
+      if (w) w();
+    }
+  };
 
-  while (queue.length > 0) {
-    const current = queue.shift();
-    foldersScanned++;
-    let pageToken = '';
-
-    do {
-      const q = `'${current.id}' in parents and trashed = false`;
-      const params = new URLSearchParams({
-        q,
-        fields: 'nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)',
-        pageSize: '200'
-      });
-      if (pageToken) params.set('pageToken', pageToken);
-
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(`Google Drive scan failed (${res.status}): ${errText || res.statusText}`);
-      }
-      const data = await res.json();
-      for (const f of (data.files || [])) {
-        const relPath = current.relPrefix ? `${current.relPrefix}/${f.name}` : f.name;
-        if (f.mimeType === 'application/vnd.google-apps.folder') {
-          queue.push({ id: f.id, relPrefix: relPath });
-        } else {
-          results.push({
-            id: f.id,
-            name: f.name,
-            relPath,
-            mimeType: f.mimeType || '',
-            size: Number(f.size) || 0,
-            md5Checksum: (f.md5Checksum || '').toLowerCase(),
-            modifiedTime: f.modifiedTime || ''
-          });
+  const worker = async () => {
+    while (true) {
+      const current = queue.shift();
+      if (!current) {
+        if (activeWorkers === 0) {
+          wakeWaiters();
+          return;
         }
+        await new Promise((resolve) => waiters.push(resolve));
+        continue;
       }
+      activeWorkers++;
+      try {
+        foldersScanned++;
+        let pageToken = '';
 
-      pageToken = data.nextPageToken || '';
-      if (onProgress) {
-        onProgress({
-          foldersScanned,
-          filesFound: results.length,
-          currentPath: current.relPrefix || folderName
-        });
+        do {
+          const q = `'${current.id}' in parents and trashed = false`;
+          const params = new URLSearchParams({
+            q,
+            fields: 'nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime)',
+            pageSize: '200'
+          });
+          if (pageToken) params.set('pageToken', pageToken);
+
+          const res = await fetchWithRetry(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            const err = new Error(`Google Drive scan failed (${res.status}): ${errText || res.statusText}`);
+            err.status = res.status;
+            throw err;
+          }
+          const data = await res.json();
+          for (const f of (data.files || [])) {
+            const relPath = current.relPrefix ? `${current.relPrefix}/${f.name}` : f.name;
+            if (f.mimeType === 'application/vnd.google-apps.folder') {
+              queue.push({ id: f.id, relPrefix: relPath });
+              wakeWaiters();
+            } else {
+              results.push({
+                id: f.id,
+                name: f.name,
+                relPath,
+                mimeType: f.mimeType || '',
+                size: Number(f.size) || 0,
+                md5Checksum: (f.md5Checksum || '').toLowerCase(),
+                modifiedTime: f.modifiedTime || ''
+              });
+            }
+          }
+
+          pageToken = data.nextPageToken || '';
+          if (onProgress) {
+            onProgress({
+              foldersScanned,
+              filesFound: results.length,
+              currentPath: current.relPrefix || folderName
+            });
+          }
+        } while (pageToken);
+      } finally {
+        activeWorkers--;
+        if (queue.length === 0 && activeWorkers === 0) wakeWaiters();
       }
-    } while (pageToken);
-  }
+    }
+  };
 
+  await Promise.all(Array.from({ length: 8 }, () => worker()));
   return results;
 }
 

@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 
 const CLOUD_SETTINGS_KEY = 'fhp_cloud_settings_v1';
-const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|tiff?)$/i;
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tiff?)$/i;
 export const DEFAULT_GOOGLE_CLIENT_ID = '1061905446657-a8qontau11bbj658t7jk3q4r7i6m54fa.apps.googleusercontent.com';
 export const DEFAULT_MICROSOFT_CLIENT_ID = '499ba759-9a52-42e0-b773-6913f1d024ea';
 
@@ -223,17 +223,23 @@ export function clearCachedGoogleToken(scope = '') {
 export async function tryRefreshGoogleTokenSilently(
   clientId,
   scope = 'https://www.googleapis.com/auth/drive.readonly',
-  timeoutMs = 5500
+  timeoutMs = 8000,
+  options = {}
 ) {
   const cleanId = String(clientId || '').trim();
   if (!cleanId) return '';
 
-  const existing = getCachedGoogleToken(scope);
-  if (existing && getGoogleTokenExpiresAt(scope) - Date.now() > 12 * 60 * 1000) {
-    return existing;
+  const forceRefresh = Boolean(options && options.forceRefresh);
+  if (forceRefresh) {
+    clearCachedGoogleToken(scope);
+  } else {
+    const existing = getCachedGoogleToken(scope);
+    if (existing && getGoogleTokenExpiresAt(scope) - Date.now() > 12 * 60 * 1000) {
+      return existing;
+    }
   }
 
-  const inflightKey = `${cleanId}::${scope || 'default'}`;
+  const inflightKey = `${cleanId}::${scope || 'default'}::${forceRefresh ? 'force' : 'soft'}`;
   if (_silentRefreshInFlight.has(inflightKey)) {
     return _silentRefreshInFlight.get(inflightKey);
   }
@@ -251,7 +257,7 @@ export async function tryRefreshGoogleTokenSilently(
           clearTimeout(timer);
           resolve(tok || '');
         };
-        const timer = setTimeout(() => finish(''), Math.max(1500, Number(timeoutMs) || 5500));
+        const timer = setTimeout(() => finish(''), Math.max(1500, Number(timeoutMs) || 8000));
         try {
           const client = window.google.accounts.oauth2.initTokenClient({
             client_id: cleanId,
@@ -336,7 +342,10 @@ async function fetchDriveWithRetry(url, token, attempt = 0) {
   });
   if (res.status === 401) {
     clearCachedGoogleToken('https://www.googleapis.com/auth/drive.readonly');
-    throw new Error('Google Drive session expired — please reconnect Google Drive.');
+    clearCachedGoogleToken('https://www.googleapis.com/auth/drive');
+    const err = new Error('Google Drive session expired — please reconnect Google Drive.');
+    err.status = 401;
+    throw err;
   }
   if ((res.status === 429 || res.status >= 500) && attempt < 3) {
     const waitMs = [800, 1800, 3500][attempt] || 2000;
@@ -441,8 +450,22 @@ export async function scanGoogleDriveAllImages(token, options = {}) {
   const folderMap = new Map();
   let foldersFound = 0;
   let pagesFetched = 0;
+  const rawItems = [];
+  const seenIds = new Set();
 
-  if (includeFolders) {
+  const publishProgress = (phase, sampleName = '') => {
+    if (!onProgress) return;
+    onProgress({
+      phase,
+      photosFound: rawItems.length,
+      foldersFound,
+      pagesFetched,
+      sampleName
+    });
+  };
+
+  const fetchFolderStream = async () => {
+    if (!includeFolders) return;
     let fPageToken = '';
     do {
       if (shouldStop()) break;
@@ -468,11 +491,78 @@ export async function scanGoogleDriveAllImages(token, options = {}) {
       }
       pagesFetched++;
       fPageToken = data.nextPageToken || '';
-      if (onProgress) {
-        onProgress({ phase: 'folders', photosFound: 0, foldersFound, pagesFetched, sampleName: '' });
-      }
+      publishProgress('folders');
     } while (fPageToken);
-  }
+  };
+
+  const imageQueries = [
+    "mimeType = 'image/jpeg' and modifiedTime < '2016-01-01T00:00:00Z' and trashed = false",
+    "mimeType = 'image/jpeg' and modifiedTime >= '2016-01-01T00:00:00Z' and modifiedTime < '2020-01-01T00:00:00Z' and trashed = false",
+    "mimeType = 'image/jpeg' and modifiedTime >= '2020-01-01T00:00:00Z' and modifiedTime < '2023-01-01T00:00:00Z' and trashed = false",
+    "mimeType = 'image/jpeg' and modifiedTime >= '2023-01-01T00:00:00Z' and trashed = false",
+    "mimeType contains 'image/' and mimeType != 'image/jpeg' and trashed = false"
+  ];
+
+  const fetchImageStream = async (q) => {
+    let pageToken = '';
+    do {
+      if (shouldStop()) break;
+      const params = new URLSearchParams({
+        q,
+        fields: 'nextPageToken,files(id,name,description,mimeType,size,modifiedTime,thumbnailLink,parents,md5Checksum)',
+        pageSize: '1000',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true'
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const res = await fetchDriveWithRetry(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, token);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Google Drive image scan failed (${res.status}): ${errText || res.statusText}`);
+      }
+      const data = await res.json();
+      const files = data.files || [];
+      let sampleName = '';
+
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (!f || !f.name || !f.id || seenIds.has(f.id)) continue;
+        seenIds.add(f.id);
+        if (!sampleName) sampleName = f.name;
+        const parentId = (f.parents && f.parents[0]) || '';
+        const modMs = f.modifiedTime ? new Date(f.modifiedTime).getTime() : Date.now();
+        rawItems.push({
+          parentId,
+          rec: {
+            isCloudFile: true,
+            provider: 'gdrive',
+            source: 'gdrive',
+            cloudId: f.id,
+            id: f.id,
+            name: f.name,
+            description: f.description || '',
+            size: Number(f.size) || 0,
+            type: f.mimeType || 'image/jpeg',
+            lastModified: modMs,
+            thumbnailLink: f.thumbnailLink || '',
+            md5Checksum: f.md5Checksum || '',
+            path: 'My Drive',
+            webkitRelativePath: `My Drive/${f.name}`
+          }
+        });
+      }
+
+      pagesFetched++;
+      pageToken = data.nextPageToken || '';
+      publishProgress('images', sampleName);
+    } while (pageToken);
+  };
+
+  await Promise.all([
+    fetchFolderStream(),
+    ...imageQueries.map((q) => fetchImageStream(q))
+  ]);
 
   const pathMemo = new Map();
   const resolveFolderPath = (parentId) => {
@@ -493,65 +583,14 @@ export async function scanGoogleDriveAllImages(token, options = {}) {
     return resolved;
   };
 
-  const results = [];
-  let pageToken = '';
-  do {
-    if (shouldStop()) break;
-    const params = new URLSearchParams({
-      q: "mimeType contains 'image/' and trashed = false",
-      fields: 'nextPageToken,files(id,name,description,mimeType,size,modifiedTime,thumbnailLink,parents,md5Checksum)',
-      pageSize: '1000',
-      supportsAllDrives: 'true',
-      includeItemsFromAllDrives: 'true'
-    });
-    if (pageToken) params.set('pageToken', pageToken);
-
-    const res = await fetchDriveWithRetry(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, token);
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Google Drive image scan failed (${res.status}): ${errText || res.statusText}`);
-    }
-    const data = await res.json();
-    const files = data.files || [];
-    let sampleName = '';
-
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      if (!f || !f.name) continue;
-      if (!sampleName) sampleName = f.name;
-      const parentId = (f.parents && f.parents[0]) || '';
-      const folderPath = resolveFolderPath(parentId);
-      const modMs = f.modifiedTime ? new Date(f.modifiedTime).getTime() : Date.now();
-      results.push({
-        isCloudFile: true,
-        provider: 'gdrive',
-        source: 'gdrive',
-        cloudId: f.id,
-        id: f.id,
-        name: f.name,
-        description: f.description || '',
-        size: Number(f.size) || 0,
-        type: f.mimeType || 'image/jpeg',
-        lastModified: modMs,
-        thumbnailLink: f.thumbnailLink || '',
-        md5Checksum: f.md5Checksum || '',
-        path: folderPath,
-        webkitRelativePath: `${folderPath}/${f.name}`
-      });
-    }
-
-    pagesFetched++;
-    pageToken = data.nextPageToken || '';
-    if (onProgress) {
-      onProgress({
-        phase: 'images',
-        photosFound: results.length,
-        foldersFound,
-        pagesFetched,
-        sampleName
-      });
-    }
-  } while (pageToken);
+  const results = new Array(rawItems.length);
+  for (let i = 0; i < rawItems.length; i++) {
+    const item = rawItems[i];
+    const folderPath = resolveFolderPath(item.parentId);
+    item.rec.path = folderPath;
+    item.rec.webkitRelativePath = `${folderPath}/${item.rec.name}`;
+    results[i] = item.rec;
+  }
 
   return results;
 }
@@ -613,110 +652,137 @@ export async function scanGoogleDriveFolder(token, folderId = 'root', folderName
   const visitedFolders = new Set([folderId]);
   const seenFileIds = new Set();
   let foldersScanned = 0;
+  let activeWorkers = 0;
+  const waiters = [];
+  const wakeWaiters = () => {
+    while (waiters.length > 0) {
+      const w = waiters.shift();
+      if (w) w();
+    }
+  };
 
-  while (queue.length > 0) {
-    const current = queue.shift();
-    foldersScanned++;
-    let pageToken = '';
-
-    do {
-      const q = current.id === '__shared_with_me__'
-        ? 'sharedWithMe = true and trashed = false'
-        : `'${current.id}' in parents and trashed = false`;
-      const params = new URLSearchParams({
-        q,
-        fields: 'nextPageToken,files(id,name,description,mimeType,size,modifiedTime,thumbnailLink,md5Checksum,shortcutDetails(targetId,targetMimeType))',
-        pageSize: '1000',
-        supportsAllDrives: 'true',
-        includeItemsFromAllDrives: 'true'
-      });
-      if (pageToken) params.set('pageToken', pageToken);
-
-      const res = await fetchDriveWithRetry(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, token);
-      if (!res.ok) {
-        if ((res.status === 403 || res.status === 404) && foldersScanned > 1) {
-          console.warn(`Skipping inaccessible Drive subfolder "${current.path}" (${res.status})`);
-          break;
+  const worker = async () => {
+    while (true) {
+      const current = queue.shift();
+      if (!current) {
+        if (activeWorkers === 0) {
+          wakeWaiters();
+          return;
         }
-        throw new Error(`Google Drive scan failed (${res.status})`);
+        await new Promise((resolve) => waiters.push(resolve));
+        continue;
       }
-      const data = await res.json();
-      const files = data.files || [];
+      activeWorkers++;
+      try {
+        const myFolderIdx = ++foldersScanned;
+        let pageToken = '';
 
-      for (const f of files) {
-        if (f.mimeType === 'application/vnd.google-apps.folder') {
-          if (!visitedFolders.has(f.id)) {
-            visitedFolders.add(f.id);
-            queue.push({ id: f.id, path: `${current.path}/${f.name}` });
-          }
-        } else if (f.mimeType === 'application/vnd.google-apps.shortcut' && f.shortcutDetails && f.shortcutDetails.targetId) {
-          const targetId = f.shortcutDetails.targetId;
-          const targetMime = f.shortcutDetails.targetMimeType || '';
-          if (targetMime === 'application/vnd.google-apps.folder') {
-            if (!visitedFolders.has(targetId)) {
-              visitedFolders.add(targetId);
-              queue.push({ id: targetId, path: `${current.path}/${f.name}` });
+        do {
+          const q = current.id === '__shared_with_me__'
+            ? 'sharedWithMe = true and trashed = false'
+            : `'${current.id}' in parents and trashed = false`;
+          const params = new URLSearchParams({
+            q,
+            fields: 'nextPageToken,files(id,name,description,mimeType,size,modifiedTime,thumbnailLink,md5Checksum,shortcutDetails(targetId,targetMimeType))',
+            pageSize: '1000',
+            supportsAllDrives: 'true',
+            includeItemsFromAllDrives: 'true'
+          });
+          if (pageToken) params.set('pageToken', pageToken);
+
+          const res = await fetchDriveWithRetry(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, token);
+          if (!res.ok) {
+            if ((res.status === 403 || res.status === 404) && myFolderIdx > 1) {
+              console.warn(`Skipping inaccessible Drive subfolder "${current.path}" (${res.status})`);
+              break;
             }
-          } else if (isImageFile(f.name, targetMime) && !seenFileIds.has(targetId)) {
-            seenFileIds.add(targetId);
-            const sizeBytes = Number(f.size) || 0;
-            const modMs = f.modifiedTime ? new Date(f.modifiedTime).getTime() : Date.now();
-            const relPath = `${current.path}/${f.name}`;
-            const rec = {
-              isCloudFile: true,
-              provider: 'gdrive',
-              source: 'gdrive',
-              cloudId: targetId,
-              id: targetId,
-              name: f.name,
-              description: f.description || '',
-              size: sizeBytes,
-              type: targetMime || 'image/jpeg',
-              lastModified: modMs,
-              thumbnailLink: f.thumbnailLink || '',
-              path: current.path,
-              webkitRelativePath: relPath
-            };
-            rec.fetchFile = () => downloadGoogleDriveFile(token, rec);
-            results.push(rec);
+            throw new Error(`Google Drive scan failed (${res.status})`);
           }
-        } else if (isImageFile(f.name, f.mimeType) && !seenFileIds.has(f.id)) {
-          seenFileIds.add(f.id);
-          const sizeBytes = Number(f.size) || 0;
-          const modMs = f.modifiedTime ? new Date(f.modifiedTime).getTime() : Date.now();
-          const relPath = `${current.path}/${f.name}`;
-          const rec = {
-            isCloudFile: true,
-            provider: 'gdrive',
-            source: 'gdrive',
-            cloudId: f.id,
-            id: f.id,
-            name: f.name,
-            description: f.description || '',
-            size: sizeBytes,
-            type: f.mimeType || 'image/jpeg',
-            lastModified: modMs,
-            thumbnailLink: f.thumbnailLink || '',
-            md5Checksum: f.md5Checksum || '',
-            path: current.path,
-            webkitRelativePath: relPath
-          };
-          rec.fetchFile = () => downloadGoogleDriveFile(token, rec);
-          results.push(rec);
-        }
-      }
+          const data = await res.json();
+          const files = data.files || [];
 
-      pageToken = data.nextPageToken || '';
-      if (onProgress) {
-        onProgress({
-          foldersScanned,
-          photosFound: results.length,
-          currentFolder: current.path
-        });
-      }
-    } while (pageToken);
-  }
+          for (const f of files) {
+            if (f.mimeType === 'application/vnd.google-apps.folder') {
+              if (!visitedFolders.has(f.id)) {
+                visitedFolders.add(f.id);
+                queue.push({ id: f.id, path: `${current.path}/${f.name}` });
+                wakeWaiters();
+              }
+            } else if (f.mimeType === 'application/vnd.google-apps.shortcut' && f.shortcutDetails && f.shortcutDetails.targetId) {
+              const targetId = f.shortcutDetails.targetId;
+              const targetMime = f.shortcutDetails.targetMimeType || '';
+              if (targetMime === 'application/vnd.google-apps.folder') {
+                if (!visitedFolders.has(targetId)) {
+                  visitedFolders.add(targetId);
+                  queue.push({ id: targetId, path: `${current.path}/${f.name}` });
+                  wakeWaiters();
+                }
+              } else if (isImageFile(f.name, targetMime) && !seenFileIds.has(targetId)) {
+                seenFileIds.add(targetId);
+                const sizeBytes = Number(f.size) || 0;
+                const modMs = f.modifiedTime ? new Date(f.modifiedTime).getTime() : Date.now();
+                const relPath = `${current.path}/${f.name}`;
+                const rec = {
+                  isCloudFile: true,
+                  provider: 'gdrive',
+                  source: 'gdrive',
+                  cloudId: targetId,
+                  id: targetId,
+                  name: f.name,
+                  description: f.description || '',
+                  size: sizeBytes,
+                  type: targetMime || 'image/jpeg',
+                  lastModified: modMs,
+                  thumbnailLink: f.thumbnailLink || '',
+                  path: current.path,
+                  webkitRelativePath: relPath
+                };
+                rec.fetchFile = () => downloadGoogleDriveFile(token, rec);
+                results.push(rec);
+              }
+            } else if (isImageFile(f.name, f.mimeType) && !seenFileIds.has(f.id)) {
+              seenFileIds.add(f.id);
+              const sizeBytes = Number(f.size) || 0;
+              const modMs = f.modifiedTime ? new Date(f.modifiedTime).getTime() : Date.now();
+              const relPath = `${current.path}/${f.name}`;
+              const rec = {
+                isCloudFile: true,
+                provider: 'gdrive',
+                source: 'gdrive',
+                cloudId: f.id,
+                id: f.id,
+                name: f.name,
+                description: f.description || '',
+                size: sizeBytes,
+                type: f.mimeType || 'image/jpeg',
+                lastModified: modMs,
+                thumbnailLink: f.thumbnailLink || '',
+                md5Checksum: f.md5Checksum || '',
+                path: current.path,
+                webkitRelativePath: relPath
+              };
+              rec.fetchFile = () => downloadGoogleDriveFile(token, rec);
+              results.push(rec);
+            }
+          }
 
+          pageToken = data.nextPageToken || '';
+          if (onProgress) {
+            onProgress({
+              foldersScanned,
+              photosFound: results.length,
+              currentFolder: current.path
+            });
+          }
+        } while (pageToken);
+      } finally {
+        activeWorkers--;
+        if (queue.length === 0 && activeWorkers === 0) wakeWaiters();
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: 8 }, () => worker()));
   return results;
 }
 
@@ -1047,85 +1113,126 @@ export async function listOneDriveFolders(token, itemId = 'root') {
   return (data.value || []).filter((item) => Boolean(item.folder));
 }
 
+async function fetchGraphWithRetry(url, token, attempt = 0) {
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  if (res.status === 401) {
+    clearCachedOneDriveToken();
+    const err = new Error('OneDrive session expired — please reconnect Personal OneDrive.');
+    err.status = 401;
+    throw err;
+  }
+  if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+    const retryAfterSec = Number(res.headers.get('Retry-After')) || 0;
+    const waitMs = retryAfterSec > 0
+      ? Math.min(8000, retryAfterSec * 1000)
+      : Math.min(8000, 700 * Math.pow(2, attempt) + Math.floor(Math.random() * 300));
+    await new Promise((r) => setTimeout(r, waitMs));
+    return fetchGraphWithRetry(url, token, attempt + 1);
+  }
+  return res;
+}
+
 export async function scanOneDriveFolder(token, itemId = 'root', folderName = 'OneDrive', onProgress = null) {
   const results = [];
   const queue = [{ id: itemId, path: folderName }];
   let foldersScanned = 0;
+  let activeWorkers = 0;
+  const waiters = [];
+  const wakeWaiters = () => {
+    while (waiters.length > 0) {
+      const w = waiters.shift();
+      if (w) w();
+    }
+  };
 
-  while (queue.length > 0) {
-    const current = queue.shift();
-    foldersScanned++;
-    let nextLink = current.id === 'root'
-      ? 'https://graph.microsoft.com/v1.0/me/drive/root/children?$select=id,name,size,file,folder,lastModifiedDateTime,@microsoft.graph.downloadUrl&$top=200'
-      : `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(current.id)}/children?$select=id,name,size,file,folder,lastModifiedDateTime,@microsoft.graph.downloadUrl&$top=200`;
-
-    while (nextLink) {
-      const res = await fetch(nextLink, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.status === 401) {
-        clearCachedOneDriveToken();
-        throw new Error('OneDrive session expired — please reconnect Personal OneDrive.');
+  const worker = async () => {
+    while (true) {
+      const current = queue.shift();
+      if (!current) {
+        if (activeWorkers === 0) {
+          wakeWaiters();
+          return;
+        }
+        await new Promise((resolve) => waiters.push(resolve));
+        continue;
       }
-      if (!res.ok) throw new Error(`OneDrive scan failed (${res.status})`);
-      const data = await res.json();
+      activeWorkers++;
+      try {
+        foldersScanned++;
+        let nextLink = current.id === 'root'
+          ? 'https://graph.microsoft.com/v1.0/me/drive/root/children?$select=id,name,size,file,folder,lastModifiedDateTime,@microsoft.graph.downloadUrl&$top=200'
+          : `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(current.id)}/children?$select=id,name,size,file,folder,lastModifiedDateTime,@microsoft.graph.downloadUrl&$top=200`;
 
-      for (const item of (data.value || [])) {
-        if (item.folder) {
-          queue.push({ id: item.id, path: `${current.path}/${item.name}` });
-        } else if (item.file && isImageFile(item.name, item.file.mimeType)) {
-          const modMs = item.lastModifiedDateTime ? new Date(item.lastModifiedDateTime).getTime() : Date.now();
-          const relPath = `${current.path}/${item.name}`;
-          const hashes = item.file.hashes || {};
-          results.push({
-            isCloudFile: true,
-            provider: 'onedrive',
-            source: 'onedrive',
-            cloudId: item.id,
-            id: item.id,
-            name: item.name,
-            size: Number(item.size) || 0,
-            type: item.file.mimeType || 'image/jpeg',
-            lastModified: modMs,
-            path: current.path,
-            webkitRelativePath: relPath,
-            sha1Hash: hashes.sha1Hash || '',
-            quickXorHash: hashes.quickXorHash || '',
-            fetchFile: async () => {
-              // Fetch fresh download URL from Graph item endpoint (downloadUrls expire after ~1 hour)
-              const metaRes = await fetch(
-                `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(item.id)}?$select=@microsoft.graph.downloadUrl`,
-                { headers: { Authorization: `Bearer ${token}` } }
-              );
-              let dlUrl = item['@microsoft.graph.downloadUrl'];
-              if (metaRes.ok) {
-                const meta = await metaRes.json();
-                if (meta['@microsoft.graph.downloadUrl']) dlUrl = meta['@microsoft.graph.downloadUrl'];
-              }
-              if (!dlUrl) throw new Error(`No download URL for ${item.name}`);
-              const dl = await fetch(dlUrl);
-              if (!dl.ok) throw new Error(`Failed to download ${item.name} (${dl.status})`);
-              const blob = await dl.blob();
-              return new File([blob], item.name, {
-                type: blob.type || item.file.mimeType || 'image/jpeg',
-                lastModified: modMs
+        while (nextLink) {
+          const res = await fetchGraphWithRetry(nextLink, token);
+          if (!res.ok) throw new Error(`OneDrive scan failed (${res.status})`);
+          const data = await res.json();
+
+          for (const item of (data.value || [])) {
+            if (item.folder) {
+              queue.push({ id: item.id, path: `${current.path}/${item.name}` });
+              wakeWaiters();
+            } else if (item.file && isImageFile(item.name, item.file.mimeType)) {
+              const modMs = item.lastModifiedDateTime ? new Date(item.lastModifiedDateTime).getTime() : Date.now();
+              const relPath = `${current.path}/${item.name}`;
+              const hashes = item.file.hashes || {};
+              results.push({
+                isCloudFile: true,
+                provider: 'onedrive',
+                source: 'onedrive',
+                cloudId: item.id,
+                id: item.id,
+                name: item.name,
+                size: Number(item.size) || 0,
+                type: item.file.mimeType || 'image/jpeg',
+                lastModified: modMs,
+                path: current.path,
+                webkitRelativePath: relPath,
+                sha1Hash: hashes.sha1Hash || '',
+                quickXorHash: hashes.quickXorHash || '',
+                fetchFile: async () => {
+                  // Fetch fresh download URL from Graph item endpoint (downloadUrls expire after ~1 hour)
+                  const metaRes = await fetch(
+                    `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(item.id)}?$select=@microsoft.graph.downloadUrl`,
+                    { headers: { Authorization: `Bearer ${token}` } }
+                  );
+                  let dlUrl = item['@microsoft.graph.downloadUrl'];
+                  if (metaRes.ok) {
+                    const meta = await metaRes.json();
+                    if (meta['@microsoft.graph.downloadUrl']) dlUrl = meta['@microsoft.graph.downloadUrl'];
+                  }
+                  if (!dlUrl) throw new Error(`No download URL for ${item.name}`);
+                  const dl = await fetch(dlUrl);
+                  if (!dl.ok) throw new Error(`Failed to download ${item.name} (${dl.status})`);
+                  const blob = await dl.blob();
+                  return new File([blob], item.name, {
+                    type: blob.type || item.file.mimeType || 'image/jpeg',
+                    lastModified: modMs
+                  });
+                }
               });
             }
-          });
-        }
-      }
+          }
 
-      nextLink = data['@odata.nextLink'] || '';
-      if (onProgress) {
-        onProgress({
-          foldersScanned,
-          photosFound: results.length,
-          currentFolder: current.path
-        });
+          nextLink = data['@odata.nextLink'] || '';
+          if (onProgress) {
+            onProgress({
+              foldersScanned,
+              photosFound: results.length,
+              currentFolder: current.path
+            });
+          }
+        }
+      } finally {
+        activeWorkers--;
+        if (queue.length === 0 && activeWorkers === 0) wakeWaiters();
       }
     }
-  }
+  };
 
+  await Promise.all(Array.from({ length: 8 }, () => worker()));
   return results;
 }
 
