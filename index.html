@@ -19278,7 +19278,7 @@
         const minBytes = skipTinyIcons ? NAS_TINY_ICON_BYTES : 0;
         const lines = [
           '# Family History Photos - Fast Local Drive / Folder Indexer (Windows PowerShell)',
-          '# Reads folders via .NET in ~15-30 seconds even on full C:\\ or D:\\ drives. Zero files modified.',
+          '# Reads folders via .NET in ~15-30 seconds even on full C:\\ or D:\\ drives (skips junctions & Windows/AppData). Zero files modified.',
           '$ErrorActionPreference = "SilentlyContinue"',
           'Write-Host ""',
           'Write-Host "=== Family History Photos - Fast Local Drive Scanner ===" -ForegroundColor Cyan',
@@ -19290,6 +19290,7 @@
           `$minBytes = ${minBytes}`,
           '$files = [System.Collections.Generic.List[object]]::new()',
           '$rootNames = [System.Collections.Generic.List[string]]::new()',
+          '$topFolders = @{}',
           '$dirsDone = 0; $skippedDirs = 0; $skippedTiny = 0',
           '$sw = [System.Diagnostics.Stopwatch]::StartNew()',
           'foreach ($rootPath in $roots) {',
@@ -19303,27 +19304,32 @@
           '  if (-not $rootName) { $rootName = "Local_Drive" }',
           '  [void]$rootNames.Add($rootName)',
           '  $q = [System.Collections.Generic.Queue[object]]::new()',
-          '  $q.Enqueue(@($rootDi, $rootName))',
+          '  $q.Enqueue(@($rootDi, $rootName, 0))',
           '  while ($q.Count -gt 0) {',
           '    $pair = $q.Dequeue()',
-          '    $di = $pair[0]; $rel = $pair[1]',
+          '    $di = $pair[0]; $rel = $pair[1]; $depth = [int]$pair[2]',
           '    $dirsDone++',
           '    if ($dirsDone % 250 -eq 0) {',
           '      $rate = [int]($files.Count / [Math]::Max(0.1, $sw.Elapsed.TotalSeconds))',
           '      Write-Host ("Scanning: {0:N0} folders | {1:N0} photos ({2:N0}/sec) | {3}" -f $dirsDone, $files.Count, $rate, $rel)',
           '    }',
-          '    try {',
-          '      foreach ($sub in $di.EnumerateDirectories()) {',
-          '        if ($sub.Name -imatch $skipRe) { $skippedDirs++; continue }',
-          '        $q.Enqueue(@($sub, ($rel + "/" + $sub.Name)))',
-          '      }',
-          '    } catch {}',
+          '    if ($depth -lt 16) {',
+          '      try {',
+          '        foreach ($sub in $di.EnumerateDirectories()) {',
+          '          if (($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { $skippedDirs++; continue }',
+          '          if ($sub.Name -imatch $skipRe) { $skippedDirs++; continue }',
+          '          $q.Enqueue(@($sub, ($rel + "/" + $sub.Name), ($depth + 1)))',
+          '        }',
+          '      } catch {}',
+          '    }',
           '    try {',
           '      foreach ($fi in $di.EnumerateFiles()) {',
           '        if ($fi.Name -inotmatch $imgRe) { continue }',
           '        if ($minBytes -gt 0 -and $fi.Length -gt 0 -and $fi.Length -lt $minBytes) { $skippedTiny++; continue }',
           '        $ms = [long](([DateTimeOffset]$fi.LastWriteTimeUtc).ToUnixTimeMilliseconds())',
           '        [void]$files.Add(@($rel, $fi.Name, [long]$fi.Length, $ms))',
+          '        $segs = $rel -split "/"; $bucket = if ($segs.Count -ge 3) { ($segs[0..2] -join "/") } else { $rel }',
+          '        $topFolders[$bucket] = 1 + ([int]$topFolders[$bucket])',
           '      }',
           '    } catch {}',
           '  }',
@@ -19334,7 +19340,11 @@
           '$json = $payload | ConvertTo-Json -Depth 4 -Compress',
           '[System.IO.File]::WriteAllText($outPath, $json, [System.Text.UTF8Encoding]::new($false))',
           'Write-Host ""',
-          'Write-Host ("DONE in {0:N1}s! Indexed {1:N0} photos across {2:N0} folders (skipped {3:N0} Windows/cache folders, {4:N0} tiny icons)." -f $sw.Elapsed.TotalSeconds, $files.Count, $dirsDone, $skippedDirs, $skippedTiny) -ForegroundColor Green',
+          'Write-Host ("DONE in {0:N1}s! Indexed {1:N0} photos across {2:N0} folders (skipped {3:N0} Windows/junction/cache folders, {4:N0} tiny icons)." -f $sw.Elapsed.TotalSeconds, $files.Count, $dirsDone, $skippedDirs, $skippedTiny) -ForegroundColor Green',
+          'if ($topFolders.Count -gt 0) {',
+          '  Write-Host "Top folders where your photos live:" -ForegroundColor Cyan',
+          '  $topFolders.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 8 | ForEach-Object { Write-Host ("  - {0}: {1:N0} photos" -f $_.Key, $_.Value) }',
+          '}',
           'Write-Host ("Saved: $outPath") -ForegroundColor Cyan',
           'Write-Host "Now switch back to Family History Photos and click [Import local-photo-index.json]." -ForegroundColor Yellow',
           'Read-Host "Press Enter to close"'
@@ -19346,7 +19356,7 @@
         const skipDirRe = buildNasExcludeRegexForPs([]).replace(/'/g, "''");
         const minBytes = skipTinyIcons ? NAS_TINY_ICON_BYTES : 0;
         const rootLit = defaultRoot.replace(/'/g, "''");
-        return `$roots=@('${rootLit}');$skip='${skipDirRe}';$img='\\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$';$min=${minBytes};$f=[System.Collections.Generic.List[object]]::new();$rn=[System.Collections.Generic.List[string]]::new();$d=0;$sd=0;$st=0;$sw=[Diagnostics.Stopwatch]::StartNew();foreach($rp in $roots){if(!(Test-Path -LiteralPath $rp)){continue};$di=[IO.DirectoryInfo]::new($rp);$n=$di.Name;if($n-match'^([A-Za-z]):\\\\?$'){$n=$Matches[1]};if(!$n){$n='Local_Drive'};[void]$rn.Add($n);$q=[Collections.Generic.Queue[object]]::new();$q.Enqueue(@($di,$n));while($q.Count-gt 0){$p=$q.Dequeue();$c=$p[0];$r=$p[1];$d++;if($d%250-eq 0){Write-Host "$d folders, $($f.Count) photos..."};try{foreach($s in $c.EnumerateDirectories()){if($s.Name-imatch $skip){$sd++;continue};$q.Enqueue(@($s,"$r/$($s.Name)"))}}catch{};try{foreach($fi in $c.EnumerateFiles()){if($fi.Name-inotmatch $img){continue};if($min-gt 0-and $fi.Length-gt 0-and $fi.Length-lt $min){$st++;continue};[void]$f.Add(@($r,$fi.Name,[long]$fi.Length,[long]([DateTimeOffset]$fi.LastWriteTimeUtc).ToUnixTimeMilliseconds()))}}catch{}}};$out=Join-Path ([Environment]::GetFolderPath('Desktop')) 'local-photo-index.json';[IO.File]::WriteAllText($out,(ConvertTo-Json @{version=1;rootNames=@($rn.ToArray());skippedDirs=$sd;skippedTiny=$st;files=@($f.ToArray())} -Depth 4 -Compress),[Text.UTF8Encoding]::new($false));Write-Host "DONE in $([int]$sw.Elapsed.TotalSeconds)s! $($f.Count) photos -> $out" -ForegroundColor Green`;
+        return `$roots=@('${rootLit}');$skip='${skipDirRe}';$img='\\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$';$min=${minBytes};$f=[System.Collections.Generic.List[object]]::new();$rn=[System.Collections.Generic.List[string]]::new();$d=0;$sd=0;$st=0;$sw=[Diagnostics.Stopwatch]::StartNew();foreach($rp in $roots){if(!(Test-Path -LiteralPath $rp)){continue};$di=[IO.DirectoryInfo]::new($rp);$n=$di.Name;if($n-match'^([A-Za-z]):\\\\?$'){$n=$Matches[1]};if(!$n){$n='Local_Drive'};[void]$rn.Add($n);$q=[Collections.Generic.Queue[object]]::new();$q.Enqueue(@($di,$n,0));while($q.Count-gt 0){$p=$q.Dequeue();$c=$p[0];$r=$p[1];$dp=[int]$p[2];$d++;if($d%250-eq 0){Write-Host "$d folders, $($f.Count) photos..."};if($dp-lt 16){try{foreach($s in $c.EnumerateDirectories()){if(($s.Attributes-band [IO.FileAttributes]::ReparsePoint)-ne 0 -or $s.Name-imatch $skip){$sd++;continue};$q.Enqueue(@($s,"$r/$($s.Name)",($dp+1)))}}catch{}};try{foreach($fi in $c.EnumerateFiles()){if($fi.Name-inotmatch $img){continue};if($min-gt 0-and $fi.Length-gt 0-and $fi.Length-lt $min){$st++;continue};[void]$f.Add(@($r,$fi.Name,[long]$fi.Length,[long]([DateTimeOffset]$fi.LastWriteTimeUtc).ToUnixTimeMilliseconds()))}}catch{}}};$out=Join-Path ([Environment]::GetFolderPath('Desktop')) 'local-photo-index.json';[IO.File]::WriteAllText($out,(ConvertTo-Json @{version=1;rootNames=@($rn.ToArray());skippedDirs=$sd;skippedTiny=$st;files=@($f.ToArray())} -Depth 4 -Compress),[Text.UTF8Encoding]::new($false));Write-Host "DONE in $([int]$sw.Elapsed.TotalSeconds)s! $($f.Count) photos -> $out" -ForegroundColor Green`;
       }
 
       /* Native local folder chooser (8-worker parallel directory scan on desktop Chrome/Edge + blocked-folder recovery + C: Turbo scanner) */
@@ -19457,45 +19467,283 @@
         };
       }
 
-      function openLocalFolderHelperModal(err, runClassicLocalPicker) {
-        const msg = (err && err.message) ? err.message : String(err || 'Browser blocked direct access to that folder.');
+      function isBlockedLocalDriveOrSystemRoot(folderName) {
+        const clean = String(folderName || '').trim().replace(/[\\/]+$/g, '');
+        if (!clean) return false;
+        if (/^[a-z]:$/i.test(clean)) return true;
+        return /^(windows|users|program files|program files \(x86\)|programdata|recovery|perflogs|system volume information|\$recycle\.bin)$/i.test(clean);
+      }
+
+      async function runDirectLocalFolderScan(options = {}) {
+        const shouldMerge = Boolean(options.merge);
+        const onSuccess = typeof options.onSuccess === 'function' ? options.onSuccess : null;
+        const onError = typeof options.onError === 'function' ? options.onError : null;
+        const localImgRe = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i;
+
+        if (typeof window.showDirectoryPicker !== 'function') {
+          const fallbackErr = new Error('Direct folder picker requires desktop Chrome or Microsoft Edge — try Classic Folder Picker or Turbo Scan.');
+          if (onError) onError(fallbackErr);
+          return false;
+        }
+
+        try {
+          const rootHandle = await window.showDirectoryPicker({ mode: 'read', startIn: 'pictures' });
+          const scannedRoot = rootHandle.name || 'Local_Photos';
+
+          if (isBlockedLocalDriveOrSystemRoot(scannedRoot)) {
+            const rootErr = new Error(`"${scannedRoot}" is an entire drive or Windows system folder. Scanning it inside a browser can run Chrome out of memory and crash. Use ⚡ Turbo Scan Entire C:\\ Drive (~15-30 sec) below instead, OR pick a subfolder inside C:\\Users\\<YourName> such as Pictures, Documents, or Downloads.`);
+            rootErr.isBlockedDriveRoot = true;
+            if (onError) onError(rootErr);
+            else notify(rootErr.message);
+            return false;
+          }
+
+          _writableLocalRootHandle = rootHandle;
+          if (typeof setMetaInDb === 'function') {
+            setMetaInDb(LOCAL_ROOT_DIR_HANDLE_KEY, rootHandle).catch(() => {});
+          }
+
+          if (onSuccess) onSuccess();
+          showImportProgress('Scanning Local Folder (8 parallel threads)', `Walking "${scannedRoot}"...`, 8, '0 folders');
+
+          const localRecords = [];
+          const previewFiles = [];
+          const maxDepth = typeof MAX_DIR_SCAN_DEPTH === 'number' ? MAX_DIR_SCAN_DEPTH : 16;
+          const queue = [{ dir: rootHandle, relPath: scannedRoot, depth: 0 }];
+          let dirsDone = 0;
+          let activeWorkers = 0;
+          let lastUiAt = 0;
+          const waiters = [];
+          const wakeWaiters = () => {
+            while (waiters.length > 0) {
+              const w = waiters.shift();
+              if (w) w();
+            }
+          };
+
+          const maybeUpdateUi = async () => {
+            const now = Date.now();
+            if (now - lastUiAt > 150) {
+              lastUiAt = now;
+              const pct = Math.min(50, Math.round(10 + Math.min(40, Math.log10(Math.max(10, localRecords.length)) * 8)));
+              updateImportProgress(
+                `Scanning "${scannedRoot}" (${dirsDone.toLocaleString()} folders · ${localRecords.length.toLocaleString()} photos)...`,
+                pct,
+                `${localRecords.length.toLocaleString()} photos`
+              );
+              await yieldEventLoop();
+            }
+          };
+
+          const worker = async () => {
+            while (true) {
+              const item = queue.shift();
+              if (!item) {
+                if (activeWorkers === 0) {
+                  wakeWaiters();
+                  return;
+                }
+                await new Promise((resolve) => waiters.push(resolve));
+                continue;
+              }
+              activeWorkers++;
+              try {
+                const { dir, relPath, depth = 0 } = item;
+                dirsDone++;
+                const dirFiles = [];
+                try {
+                  for await (const [entryName, handle] of dir.entries()) {
+                    if (handle.kind === 'directory') {
+                      if (typeof NAS_SKIP_DIR_RE !== 'undefined' && NAS_SKIP_DIR_RE.test(entryName)) continue;
+                      if (depth >= maxDepth || queue.length >= 50000) continue;
+                      queue.push({ dir: handle, relPath: `${relPath}/${entryName}`, depth: depth + 1 });
+                      wakeWaiters();
+                    } else if (handle.kind === 'file' && localImgRe.test(entryName)) {
+                      dirFiles.push({ entryName, handle, relPath });
+                    }
+                    await maybeUpdateUi();
+                  }
+                } catch (_) {}
+
+                for (let i = 0; i < dirFiles.length; i += 32) {
+                  const batch = dirFiles.slice(i, i + 32);
+                  const batchRes = await Promise.all(batch.map(async (fItem) => {
+                    let f = null;
+                    try { f = await fItem.handle.getFile(); } catch (_) {}
+                    return { fItem, f };
+                  }));
+                  for (let k = 0; k < batchRes.length; k++) {
+                    const { fItem, f } = batchRes[k];
+                    const recIdx = localRecords.length;
+                    if (f && previewFiles.length < 200) previewFiles.push(f);
+                    localRecords.push({
+                      source: 'local',
+                      id: `local:${recIdx}:${fItem.relPath}/${fItem.entryName}`,
+                      name: fItem.entryName,
+                      path: fItem.relPath,
+                      webkitRelativePath: `${fItem.relPath}/${fItem.entryName}`,
+                      size: (f && f.size) || 0,
+                      lastModified: (f && f.lastModified) || Date.now(),
+                      type: (f && f.type) || 'image/jpeg',
+                      fileObj: (f && recIdx < 200) ? f : null
+                    });
+                  }
+                  await maybeUpdateUi();
+                }
+              } finally {
+                activeWorkers--;
+                if (queue.length === 0 && activeWorkers === 0) wakeWaiters();
+              }
+            }
+          };
+
+          await Promise.all(Array.from({ length: 8 }, () => worker()));
+          if (localRecords.length === 0) {
+            hideImportProgress();
+            notify('No supported image files found in the selected folder.');
+            return true;
+          }
+          await finalizeLocalFolderScanRecords(localRecords, previewFiles, scannedRoot, { shouldMerge });
+          return true;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return false;
+          if (onError) onError(err);
+          else openLocalFolderModal(err);
+          return false;
+        }
+      }
+
+      function runClassicLocalFolderScan(classicOpts = {}) {
+        const mergeClassic = Boolean(classicOpts && classicOpts.merge);
+        const onError = typeof classicOpts.onError === 'function' ? classicOpts.onError : null;
+        const onSuccess = typeof classicOpts.onSuccess === 'function' ? classicOpts.onSuccess : null;
+        const localImgRe = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i;
+
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.accept = 'image/*';
+        input.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+        input.setAttribute('webkitdirectory', '');
+        input.setAttribute('directory', '');
+        document.body.appendChild(input);
+
+        const cleanupInput = () => {
+          if (input.parentNode) input.parentNode.removeChild(input);
+        };
+        input.oncancel = cleanupInput;
+        input.onchange = async () => {
+          const rawFiles = Array.from(input.files || []);
+          cleanupInput();
+          const fileCount = rawFiles.length;
+          if (!fileCount) return;
+
+          const firstRawRel = rawFiles[0].webkitRelativePath || '';
+          const firstRawRoot = firstRawRel.split(/[\\/]/).filter(Boolean)[0] || '';
+          if (isBlockedLocalDriveOrSystemRoot(firstRawRoot) && fileCount > 40000) {
+            const rootErr = new Error(`"${firstRawRoot}" returned ${fileCount.toLocaleString()} system/OS files. Use ⚡ Turbo Scan Entire C:\\ Drive (~15-30 sec) instead of the browser picker so Windows/Program Files are skipped safely.`);
+            if (onError) onError(rootErr);
+            else notify(rootErr.message);
+            return;
+          }
+
+          if (onSuccess) onSuccess();
+          showImportProgress('Importing Photo Archive', `Scanning ${fileCount.toLocaleString()} files in folder...`, 10, `0 / ${fileCount.toLocaleString()}`);
+
+          const imgFiles = [];
+          const CHUNK_SIZE = 5000;
+          for (let i = 0; i < fileCount; i += CHUNK_SIZE) {
+            const end = Math.min(i + CHUNK_SIZE, fileCount);
+            for (let j = i; j < end; j++) {
+              const f = rawFiles[j];
+              if (!(localImgRe.test(f.name) || (f.type && f.type.startsWith('image/')))) continue;
+              const rel = String(f.webkitRelativePath || '');
+              const segs = rel.split(/[\\/]/).filter(Boolean);
+              let skipSeg = false;
+              if (typeof NAS_SKIP_DIR_RE !== 'undefined') {
+                for (let s = 0; s < segs.length - 1; s++) {
+                  if (NAS_SKIP_DIR_RE.test(segs[s])) { skipSeg = true; break; }
+                }
+              }
+              if (!skipSeg) imgFiles.push(f);
+            }
+            const pct = Math.min(50, Math.round(10 + (end / fileCount) * 40));
+            updateImportProgress(`Scanning files (${imgFiles.length.toLocaleString()} photos found)...`, pct, `${end.toLocaleString()} / ${fileCount.toLocaleString()}`);
+            await yieldEventLoop();
+          }
+
+          if (!imgFiles.length) {
+            hideImportProgress();
+            notify('No supported image files found in the selected folder.');
+            return;
+          }
+
+          const firstRel = imgFiles[0].webkitRelativePath || '';
+          const parts = firstRel.split('/').filter(Boolean);
+          const scannedRoot = parts.length > 1 ? parts[0] : 'Local_Photos';
+          const localRecords = imgFiles.map((f, idx) => ({
+            source: 'local',
+            id: `local:${idx}:${f.webkitRelativePath || f.name}`,
+            name: f.name,
+            path: f.webkitRelativePath || scannedRoot,
+            webkitRelativePath: f.webkitRelativePath || f.name,
+            size: f.size || 0,
+            lastModified: f.lastModified || Date.now(),
+            type: f.type || 'image/jpeg',
+            fileObj: idx < 200 ? f : null
+          }));
+          await finalizeLocalFolderScanRecords(localRecords, imgFiles, scannedRoot, { shouldMerge: mergeClassic });
+        };
+        input.click();
+      }
+
+      function openLocalFolderModal(initialErr = null) {
+        const existingModal = document.getElementById('local-folder-modal');
+        if (existingModal && existingModal.parentNode) existingModal.parentNode.removeChild(existingModal);
+
         const existingLocalCount = Array.isArray(photoLibraryIndex.local) ? photoLibraryIndex.local.length : 0;
 
         const overlay = document.createElement('div');
+        overlay.id = 'local-folder-modal';
         overlay.className = 'modal-backdrop';
         overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,15,14,0.6);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
         overlay.innerHTML = `
-          <div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:680px;width:100%;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 20px 50px rgba(0,0,0,0.28);overflow:hidden;">
+          <div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:700px;width:100%;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 20px 50px rgba(0,0,0,0.28);overflow:hidden;">
             <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;">
               <div>
-                <h2 style="font-size:17px;font-weight:700;margin:0;">💻 Scanning C:\\ or System Folders</h2>
-                <p class="muted" style="font-size:12px;margin:2px 0 0;">Chrome &amp; Edge restrict web apps from reading the entire C:\\ root or Windows system folders directly.</p>
+                <h2 style="font-size:17px;font-weight:700;margin:0;">💻 Scan Computer Folder or Hard Drive</h2>
+                <p class="muted" style="font-size:12px;margin:2px 0 0;">Pick your Pictures / photo folders below, OR use ⚡ Turbo Scan to safely index an entire drive like C:\\ without crashing Chrome.</p>
               </div>
               <button type="button" class="btn-close-prominent" id="loc-help-close">✕ Close</button>
             </div>
-            <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
-              <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:12.5px;line-height:1.45;">
-                <strong>Why nothing opened after you picked C:\\:</strong><br>
-                Browser security blocked that folder: <code>${esc(msg)}</code><br>
-                Choose one of the options below — <strong>all three start cleanly on your click:</strong>
+            <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:11px;">
+              <div id="loc-summary-box" ${existingLocalCount > 0 ? '' : 'hidden'} style="padding:8px 12px;border-radius:8px;background:#f0fdf4;border:1px solid #86efac;color:#14532d;font-size:12.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span>✓ Saved Local Folder photos: <strong>${existingLocalCount.toLocaleString()}</strong> (${esc(photoLibraryIndex.localFolderName || 'Computer Folder')})</span>
+                <button type="button" class="btn sm danger" id="btn-loc-clear-index">✕ Clear Local Index</button>
+              </div>
+
+              <div style="padding:9px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:12px;line-height:1.45;">
+                <strong>⚠️ Important — Do NOT select the entire <code>C:\\</code> drive in the browser picker:</strong><br>
+                Choosing <code>C:\\</code> in Chrome/Edge either gets blocked for security OR crashes Chrome out of memory trying to load millions of Windows/AppData files. Use <strong>Option 1</strong> for photo folders like <code>Pictures</code>, or <strong>Option 2 (⚡ Turbo Scan)</strong> for the entire <code>C:\\</code> drive!
               </div>
 
               <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:#0f172a;cursor:pointer;">
                 <input type="checkbox" id="chk-loc-merge" ${existingLocalCount > 0 ? 'checked' : ''} style="width:16px;height:16px;accent-color:#2563eb;">
-                Merge with existing Local Folder photos (combine Pictures, Documents, Downloads, etc.)
+                Merge multiple folders together (combine Pictures, Documents, Downloads, etc.)
               </label>
 
-              <div style="border:1px solid #93c5fd;border-radius:10px;background:#eff6ff;padding:11px 13px;display:flex;flex-direction:column;gap:8px;">
-                <div style="font-size:13px;font-weight:700;color:#1e3a8a;">Option 1: Pick Specific Photo Folder(s) (Recommended for Pictures / OneDrive / Desktop)</div>
-                <div style="font-size:12px;color:#1e40af;">Select a folder inside your user profile such as <code>Pictures</code>, <code>Documents</code>, <code>Downloads</code>, or <code>Desktop</code>. You can run this multiple times with the merge checkbox checked above.</div>
-                <div>
-                  <button type="button" class="btn primary" id="btn-loc-pick-specific">📁 Pick a Specific Photo Folder</button>
+              <div style="border:1px solid #93c5fd;border-radius:10px;background:#eff6ff;padding:11px 13px;display:flex;flex-direction:column;gap:7px;">
+                <div style="font-size:13px;font-weight:700;color:#1e3a8a;">Option 1: 📁 Pick a Specific Photo Folder (Fast 8-Thread Scan)</div>
+                <div style="font-size:12px;color:#1e40af;">Great for <code>Pictures</code>, <code>Documents</code>, <code>Downloads</code>, <code>Desktop</code>, or a USB drive folder. Check Merge above to add multiple folders one by one.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn primary" id="btn-loc-pick-specific">📁 Pick Photo Folder...</button>
+                  <button type="button" class="btn" id="btn-loc-classic-pick" title="Use classic upload chooser for subfolders if direct picker says busy">📂 Classic Folder Picker</button>
                 </div>
               </div>
 
-              <div style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:11px 13px;display:flex;flex-direction:column;gap:8px;">
-                <div style="font-size:13px;font-weight:700;color:#0f172a;">Option 2: ⚡ Turbo Scan Entire C:\\ Drive (~15–30 sec via Windows PowerShell)</div>
-                <div style="font-size:12px;color:#334155;">Finds every photo anywhere on <code>C:\\</code> while automatically skipping <code>Windows</code>, <code>Program Files</code>, <code>AppData</code>, and tiny app icons (&lt;15 KB). Saves <code>local-photo-index.json</code> on your Desktop.</div>
+              <div style="border:1px solid #60a5fa;border-radius:10px;background:#f8fafc;padding:11px 13px;display:flex;flex-direction:column;gap:8px;">
+                <div style="font-size:13px;font-weight:700;color:#0f172a;">Option 2: ⚡ Turbo Scan Entire C:\\ Drive (~15–30 sec — Never Crashes Browser)</div>
+                <div style="font-size:12px;color:#334155;">Safely indexes every photo anywhere on <code>C:\\</code> via Windows PowerShell — automatically skipping <code>Windows</code>, <code>Program Files</code>, <code>AppData</code>, NTFS junctions, and tiny app icons (&lt;15 KB). Saves <code>local-photo-index.json</code> to your Desktop.</div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                   <button type="button" class="btn sm primary" id="btn-loc-ps-download">⬇️ Download scan-local-fast.ps1</button>
                   <button type="button" class="btn sm" id="btn-loc-ps-copy">📋 Copy PowerShell Command (Scans C:\\)</button>
@@ -19503,15 +19751,7 @@
                 </div>
               </div>
 
-              <div style="border:1px solid #cbd5e1;border-radius:10px;background:#ffffff;padding:11px 13px;display:flex;flex-direction:column;gap:7px;">
-                <div style="font-size:13px;font-weight:700;color:#0f172a;">Option 3: 📂 Classic Folder Picker</div>
-                <div style="font-size:12px;color:#475569;">Opens Windows' classic upload chooser (may take 15–60s on large folders while Chrome reads the file list).</div>
-                <div>
-                  <button type="button" class="btn" id="btn-loc-classic-pick">📂 Open Classic Folder Picker</button>
-                </div>
-              </div>
-
-              <div id="loc-help-status" class="muted" style="font-size:12px;min-height:16px;"></div>
+              <div id="loc-help-status" class="muted" style="font-size:12.5px;min-height:18px;"></div>
             </div>
           </div>
         `;
@@ -19519,22 +19759,55 @@
 
         const statusEl = overlay.querySelector('#loc-help-status');
         const mergeChk = overlay.querySelector('#chk-loc-merge');
+        const summaryBox = overlay.querySelector('#loc-summary-box');
+        const clearBtn = overlay.querySelector('#btn-loc-clear-index');
+
+        const showLocalErr = (err) => {
+          if (!err) return;
+          const m = (err && err.message) ? err.message : String(err);
+          statusEl.innerHTML = `<div style="padding:9px 11px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12px;line-height:1.45;"><strong>Could not scan selected folder:</strong> ${esc(m)}</div>`;
+        };
+        if (initialErr) showLocalErr(initialErr);
+
         const closeModal = () => {
           if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
         };
         overlay.querySelector('#loc-help-close').onclick = closeModal;
         attachSafeBackdropClose(overlay, closeModal);
 
-        overlay.querySelector('#btn-loc-pick-specific').onclick = () => {
+        if (clearBtn) {
+          clearBtn.onclick = async () => {
+            if (!window.confirm(`Clear all ${existingLocalCount.toLocaleString()} indexed Local Folder photos? (No files on your computer are deleted.)`)) return;
+            photoLibraryIndex.local = [];
+            photoLibraryIndex.localFolderName = '';
+            photoLibraryIndex.indexVersion++;
+            _writableLocalRootHandle = null;
+            if (typeof saveLocalIndexToDb === 'function') await saveLocalIndexToDb([], '');
+            if (typeof setMetaInDb === 'function') await setMetaInDb(LOCAL_ROOT_DIR_HANDLE_KEY, null);
+            if (summaryBox) summaryBox.hidden = true;
+            if (mergeChk) mergeChk.checked = false;
+            statusEl.innerHTML = '<span style="color:#15803d;font-weight:600;">✓ Cleared saved Local Folder photo index.</span>';
+            if (typeof renderSidebarCounts === 'function') renderSidebarCounts();
+            render();
+          };
+        }
+
+        overlay.querySelector('#btn-loc-pick-specific').onclick = async () => {
           const merge = Boolean(mergeChk && mergeChk.checked);
-          closeModal();
-          pickPhotoFolder({ merge });
+          await runDirectLocalFolderScan({
+            merge,
+            onSuccess: closeModal,
+            onError: showLocalErr
+          });
         };
 
         overlay.querySelector('#btn-loc-classic-pick').onclick = () => {
           const merge = Boolean(mergeChk && mergeChk.checked);
-          closeModal();
-          runClassicLocalPicker({ merge });
+          runClassicLocalFolderScan({
+            merge,
+            onSuccess: closeModal,
+            onError: showLocalErr
+          });
         };
 
         overlay.querySelector('#btn-loc-ps-download').onclick = () => {
@@ -19592,195 +19865,14 @@
           return;
         }
         const opts = (options && !(options instanceof Event)) ? options : {};
-        const shouldMerge = Boolean(opts.merge);
-        const localImgRe = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i;
-
-        const runClassicLocalPicker = (classicOpts = {}) => {
-          const mergeClassic = Boolean(classicOpts && classicOpts.merge);
-          const input = document.createElement('input');
-          input.type = 'file';
-          input.multiple = true;
-          input.accept = 'image/*';
-          input.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
-          input.setAttribute('webkitdirectory', '');
-          input.setAttribute('directory', '');
-          document.body.appendChild(input);
-
-          const cleanupInput = () => {
-            if (input.parentNode) input.parentNode.removeChild(input);
-          };
-          input.oncancel = cleanupInput;
-          input.onchange = async () => {
-            const rawFiles = Array.from(input.files || []);
-            cleanupInput();
-            const fileCount = rawFiles.length;
-            if (!fileCount) return;
-
-            showImportProgress('Importing Photo Archive', `Scanning ${fileCount.toLocaleString()} files in folder...`, 10, `0 / ${fileCount.toLocaleString()}`);
-
-            const imgFiles = [];
-            const CHUNK_SIZE = 5000;
-            for (let i = 0; i < fileCount; i += CHUNK_SIZE) {
-              const end = Math.min(i + CHUNK_SIZE, fileCount);
-              for (let j = i; j < end; j++) {
-                const f = rawFiles[j];
-                if (!(localImgRe.test(f.name) || (f.type && f.type.startsWith('image/')))) continue;
-                const rel = String(f.webkitRelativePath || '');
-                const segs = rel.split(/[\\/]/).filter(Boolean);
-                let skipSeg = false;
-                if (typeof NAS_SKIP_DIR_RE !== 'undefined') {
-                  for (let s = 0; s < segs.length - 1; s++) {
-                    if (NAS_SKIP_DIR_RE.test(segs[s])) { skipSeg = true; break; }
-                  }
-                }
-                if (!skipSeg) imgFiles.push(f);
-              }
-              const pct = Math.min(50, Math.round(10 + (end / fileCount) * 40));
-              updateImportProgress(`Scanning files (${imgFiles.length.toLocaleString()} photos found)...`, pct, `${end.toLocaleString()} / ${fileCount.toLocaleString()}`);
-              await yieldEventLoop();
-            }
-
-            if (!imgFiles.length) {
-              hideImportProgress();
-              notify('No supported image files found in the selected folder.');
-              return;
-            }
-
-            const firstRel = imgFiles[0].webkitRelativePath || '';
-            const parts = firstRel.split('/').filter(Boolean);
-            const scannedRoot = parts.length > 1 ? parts[0] : 'Local_Photos';
-            const localRecords = imgFiles.map((f, idx) => ({
-              source: 'local',
-              id: `local:${idx}:${f.webkitRelativePath || f.name}`,
-              name: f.name,
-              path: f.webkitRelativePath || scannedRoot,
-              webkitRelativePath: f.webkitRelativePath || f.name,
-              size: f.size || 0,
-              lastModified: f.lastModified || Date.now(),
-              type: f.type || 'image/jpeg',
-              fileObj: idx < 200 ? f : null
-            }));
-            await finalizeLocalFolderScanRecords(localRecords, imgFiles, scannedRoot, { shouldMerge: mergeClassic });
-          };
-          input.click();
-        };
-
-        if (typeof window.showDirectoryPicker === 'function') {
-          try {
-            const rootHandle = await window.showDirectoryPicker({ mode: 'read', startIn: 'pictures' });
-            _writableLocalRootHandle = rootHandle;
-            if (typeof setMetaInDb === 'function') {
-              setMetaInDb(LOCAL_ROOT_DIR_HANDLE_KEY, rootHandle).catch(() => {});
-            }
-
-            const scannedRoot = rootHandle.name || 'Local_Photos';
-            showImportProgress('Scanning Local Folder (8 parallel threads)', `Walking "${scannedRoot}"...`, 8, '0 folders');
-
-            const localRecords = [];
-            const previewFiles = [];
-            const queue = [{ dir: rootHandle, relPath: scannedRoot }];
-            let dirsDone = 0;
-            let activeWorkers = 0;
-            let lastUiAt = 0;
-            const waiters = [];
-            const wakeWaiters = () => {
-              while (waiters.length > 0) {
-                const w = waiters.shift();
-                if (w) w();
-              }
-            };
-
-            const maybeUpdateUi = async () => {
-              const now = Date.now();
-              if (now - lastUiAt > 150) {
-                lastUiAt = now;
-                const pct = Math.min(50, Math.round(10 + Math.min(40, Math.log10(Math.max(10, localRecords.length)) * 8)));
-                updateImportProgress(
-                  `Scanning "${scannedRoot}" (${dirsDone.toLocaleString()} folders · ${localRecords.length.toLocaleString()} photos)...`,
-                  pct,
-                  `${localRecords.length.toLocaleString()} photos`
-                );
-                await yieldEventLoop();
-              }
-            };
-
-            const worker = async () => {
-              while (true) {
-                const item = queue.shift();
-                if (!item) {
-                  if (activeWorkers === 0) {
-                    wakeWaiters();
-                    return;
-                  }
-                  await new Promise((resolve) => waiters.push(resolve));
-                  continue;
-                }
-                activeWorkers++;
-                try {
-                  const { dir, relPath } = item;
-                  dirsDone++;
-                  const dirFiles = [];
-                  try {
-                    for await (const [entryName, handle] of dir.entries()) {
-                      if (handle.kind === 'directory') {
-                        if (typeof NAS_SKIP_DIR_RE !== 'undefined' && NAS_SKIP_DIR_RE.test(entryName)) continue;
-                        queue.push({ dir: handle, relPath: `${relPath}/${entryName}` });
-                        wakeWaiters();
-                      } else if (handle.kind === 'file' && localImgRe.test(entryName)) {
-                        dirFiles.push({ entryName, handle, relPath });
-                      }
-                      await maybeUpdateUi();
-                    }
-                  } catch (_) {}
-
-                  for (let i = 0; i < dirFiles.length; i += 32) {
-                    const batch = dirFiles.slice(i, i + 32);
-                    const batchRes = await Promise.all(batch.map(async (fItem) => {
-                      let f = null;
-                      try { f = await fItem.handle.getFile(); } catch (_) {}
-                      return { fItem, f };
-                    }));
-                    for (let k = 0; k < batchRes.length; k++) {
-                      const { fItem, f } = batchRes[k];
-                      const recIdx = localRecords.length;
-                      if (f && previewFiles.length < 200) previewFiles.push(f);
-                      localRecords.push({
-                        source: 'local',
-                        id: `local:${recIdx}:${fItem.relPath}/${fItem.entryName}`,
-                        name: fItem.entryName,
-                        path: fItem.relPath,
-                        webkitRelativePath: `${fItem.relPath}/${fItem.entryName}`,
-                        size: (f && f.size) || 0,
-                        lastModified: (f && f.lastModified) || Date.now(),
-                        type: (f && f.type) || 'image/jpeg',
-                        fileObj: (f && recIdx < 200) ? f : null
-                      });
-                    }
-                    await maybeUpdateUi();
-                  }
-                } finally {
-                  activeWorkers--;
-                  if (queue.length === 0 && activeWorkers === 0) wakeWaiters();
-                }
-              }
-            };
-
-            await Promise.all(Array.from({ length: 8 }, () => worker()));
-            if (localRecords.length === 0) {
-              hideImportProgress();
-              notify('No supported image files found in the selected folder.');
-              return;
-            }
-            await finalizeLocalFolderScanRecords(localRecords, previewFiles, scannedRoot, { shouldMerge });
-            return;
-          } catch (err) {
-            if (err && err.name === 'AbortError') return;
-            openLocalFolderHelperModal(err, runClassicLocalPicker);
-            return;
-          }
+        if (opts.directPick) {
+          await runDirectLocalFolderScan({
+            merge: Boolean(opts.merge),
+            onError: (err) => openLocalFolderModal(err)
+          });
+          return;
         }
-
-        runClassicLocalPicker({ merge: shouldMerge });
+        openLocalFolderModal(null);
       }
 
       async function resetToSampleArchive() {
@@ -23916,8 +24008,9 @@
       }
 
       const NAS_IMG_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i;
-      const NAS_SKIP_DIR_RE = /^(_duplicates_review|@Recently-Snapshot|#snapshot|@Snapshot|\.snapshots|\.zfs|@eaDir|@Recycle|#recycle|@Transcode|\.@__thumb|\.@__thumb_tmp|\.@__qini|\.@upload_cache|\.@twonkymedia\.db|\.qpkg|\.system|\.streams|System Volume Information|\$RECYCLE\.BIN|\.Trash.*|\.Spotlight-V100|\.fseventsd|\.AppleDouble|__MACOSX|AppData|Windows|WinSxS|Program Files|Program Files \(x86\)|ProgramData|node_modules|\.git|\.cache|Cache|Code Cache|GPUCache|\.thumbnails|Thumbnails|\.picasaoriginals|Lightroom Previews\.lrdata|Smart Previews\.lrdata|WindowsImageBackup)$/i;
+      const NAS_SKIP_DIR_RE = /^(_duplicates_review|@Recently-Snapshot|#snapshot|@Snapshot|\.snapshots|\.zfs|@eaDir|@Recycle|#recycle|@Transcode|\.@__thumb|\.@__thumb_tmp|\.@__qini|\.@upload_cache|\.@twonkymedia\.db|\.qpkg|\.system|\.streams|System Volume Information|\$RECYCLE\.BIN|\$Windows\.~BT|\$Windows\.~WS|Recovery|PerfLogs|MSOCache|Documents and Settings|Application Data|Local Settings|All Users|Default|Default User|My Documents|Cookies|NetHood|PrintHood|Recent|SendTo|Start Menu|Templates|Intel|AMD|NVIDIA|inetpub|\.Trash.*|\.Spotlight-V100|\.fseventsd|\.AppleDouble|__MACOSX|AppData|Windows|WinSxS|Program Files|Program Files \(x86\)|ProgramData|node_modules|\.git|\.venv|venv|__pycache__|\.npm|\.nuget|\.gradle|\.m2|\.cargo|\.rustup|\.vscode|\.cursor|\.gemini|\.cache|Cache|Code Cache|GPUCache|\.thumbnails|Thumbnails|\.picasaoriginals|Lightroom Previews\.lrdata|Smart Previews\.lrdata|WindowsImageBackup)$/i;
       const NAS_TINY_ICON_BYTES = 15360;
+      const MAX_DIR_SCAN_DEPTH = 16;
 
       function buildCustomExcludeSet(rawText) {
         const out = new Set();
@@ -23992,7 +24085,7 @@
         const rootName = rootHandle.name || 'NAS';
         const skipTinyIcons = scanOpts.skipTinyIcons !== false;
         const onCheckpoint = typeof scanOpts.onCheckpoint === 'function' ? scanOpts.onCheckpoint : null;
-        const queue = [{ dir: rootHandle, parentDir: null, dirName: rootName, relPath: rootName }];
+        const queue = [{ dir: rootHandle, parentDir: null, dirName: rootName, relPath: rootName, depth: 0 }];
         let lastUiAt = 0;
         let activeWorkers = 0;
         let checkpointBusy = false;
@@ -24038,7 +24131,7 @@
             }
             activeWorkers++;
             try {
-              const { parentDir, dirName, relPath } = item;
+              const { parentDir, dirName, relPath, depth = 0 } = item;
               let activeDir = item.dir;
               _nasScanState.dirsDone++;
               _nasScanState.currentPath = relPath;
@@ -24059,11 +24152,16 @@
                         _nasScanState.skippedSystemDirs++;
                         continue;
                       }
+                      if (depth >= MAX_DIR_SCAN_DEPTH || queue.length >= 100000) {
+                        _nasScanState.skippedSystemDirs++;
+                        continue;
+                      }
                       queue.push({
                         dir: handle,
                         parentDir: activeDir,
                         dirName: entryName,
-                        relPath: `${relPath}/${entryName}`
+                        relPath: `${relPath}/${entryName}`,
+                        depth: depth + 1
                       });
                       wakeWaiters();
                     } else if (handle.kind === 'file' && NAS_IMG_RE.test(entryName)) {
@@ -24164,7 +24262,7 @@
         const rootName = (rootEntry && rootEntry.name) || 'NAS';
         const skipTinyIcons = scanOpts.skipTinyIcons !== false;
         const onCheckpoint = typeof scanOpts.onCheckpoint === 'function' ? scanOpts.onCheckpoint : null;
-        const queue = [{ entry: rootEntry, relPath: rootName }];
+        const queue = [{ entry: rootEntry, relPath: rootName, depth: 0 }];
         let lastUiAt = 0;
         let activeWorkers = 0;
         let checkpointBusy = false;
@@ -24189,7 +24287,7 @@
             }
             activeWorkers++;
             try {
-              const { entry, relPath } = item;
+              const { entry, relPath, depth = 0 } = item;
               _nasScanState.dirsDone++;
               _nasScanState.currentPath = relPath;
 
@@ -24210,7 +24308,11 @@
                     _nasScanState.skippedSystemDirs++;
                     continue;
                   }
-                  queue.push({ entry: child, relPath: `${relPath}/${child.name}` });
+                  if (depth >= MAX_DIR_SCAN_DEPTH || queue.length >= 100000) {
+                    _nasScanState.skippedSystemDirs++;
+                    continue;
+                  }
+                  queue.push({ entry: child, relPath: `${relPath}/${child.name}`, depth: depth + 1 });
                   wakeWaiters();
                 } else if (child.isFile && NAS_IMG_RE.test(child.name)) {
                   dirFiles.push({ entry: child, relPath });
@@ -24278,11 +24380,16 @@
           '_duplicates_review', '@Recently-Snapshot', '#snapshot', '@Snapshot', '\\.snapshots', '\\.zfs',
           '@eaDir', '@Recycle', '#recycle', '@Transcode', '\\.@__thumb', '\\.@__thumb_tmp', '\\.@__qini',
           '\\.@upload_cache', '\\.@twonkymedia\\.db', '\\.qpkg', '\\.system', '\\.streams',
-          'System Volume Information', '\\$RECYCLE\\.BIN', '\\.Trash.*', '\\.Spotlight-V100', '\\.fseventsd',
-          '\\.AppleDouble', '__MACOSX', 'AppData', 'Windows', 'WinSxS', 'Program Files', 'Program Files \\(x86\\)',
-          'ProgramData', 'node_modules', '\\.git', '\\.cache', 'Cache', 'Code Cache', 'GPUCache',
-          '\\.thumbnails', 'Thumbnails', '\\.picasaoriginals', 'Lightroom Previews\\.lrdata',
-          'Smart Previews\\.lrdata', 'WindowsImageBackup'
+          'System Volume Information', '\\$RECYCLE\\.BIN', '\\$Windows\\.~BT', '\\$Windows\\.~WS',
+          'Recovery', 'PerfLogs', 'MSOCache', 'Documents and Settings', 'Application Data', 'Local Settings',
+          'All Users', 'Default', 'Default User', 'My Documents', 'Cookies', 'NetHood', 'PrintHood',
+          'Recent', 'SendTo', 'Start Menu', 'Templates', 'Intel', 'AMD', 'NVIDIA', 'inetpub',
+          '\\.Trash.*', '\\.Spotlight-V100', '\\.fseventsd', '\\.AppleDouble', '__MACOSX',
+          'AppData', 'Windows', 'WinSxS', 'Program Files', 'Program Files \\(x86\\)',
+          'ProgramData', 'node_modules', '\\.git', '\\.venv', 'venv', '__pycache__',
+          '\\.npm', '\\.nuget', '\\.gradle', '\\.m2', '\\.cargo', '\\.rustup', '\\.vscode', '\\.cursor', '\\.gemini',
+          '\\.cache', 'Cache', 'Code Cache', 'GPUCache', '\\.thumbnails', 'Thumbnails',
+          '\\.picasaoriginals', 'Lightroom Previews\\.lrdata', 'Smart Previews\\.lrdata', 'WindowsImageBackup'
         ];
         const extras = (Array.isArray(excludeList) ? excludeList : [])
           .map((s) => String(s || '').trim())
