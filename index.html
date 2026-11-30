@@ -5878,11 +5878,15 @@
         return statsObj;
       }
 
-      async function saveLocalFolderHandleToDb(handle) {
+      async function saveLocalFolderHandleToDb(handle, aliasKey = '') {
         if (!handle) return false;
         _writableLocalRootHandle = handle;
         if (handle.name) {
           _localFolderHandles.set(String(handle.name).toLowerCase(), handle);
+        }
+        const normalizedAlias = String(aliasKey || '').trim().toLowerCase();
+        if (normalizedAlias) {
+          _localFolderHandles.set(normalizedAlias, handle);
         }
         if (typeof setMetaInDb !== 'function') return false;
         try {
@@ -5937,7 +5941,8 @@
           }
         }
 
-        const handle = await window.showDirectoryPicker({ mode, startIn: 'pictures' });
+        const pickerOpts = expectedLower === 'pictures' ? { mode, startIn: 'pictures' } : { mode };
+        const handle = await window.showDirectoryPicker(pickerOpts);
         let granted = true;
         if (typeof handle.queryPermission === 'function') {
           let perm = await handle.queryPermission({ mode });
@@ -5949,7 +5954,7 @@
         if (!granted) {
           throw new Error(`Permission to "${handle.name}" was declined.`);
         }
-        await saveLocalFolderHandleToDb(handle);
+        await saveLocalFolderHandleToDb(handle, expectedLower);
         return handle;
       }
 
@@ -19536,7 +19541,7 @@
         }
 
         try {
-          const rootHandle = await window.showDirectoryPicker({ mode: 'read', startIn: 'pictures' });
+          const rootHandle = await window.showDirectoryPicker({ mode: 'read' });
           const scannedRoot = rootHandle.name || 'Local_Photos';
 
           if (isBlockedLocalDriveOrSystemRoot(scannedRoot)) {
@@ -23837,11 +23842,17 @@
         }
       }
 
-      async function saveNasRootHandleToDb(handle) {
+      async function saveNasRootHandleToDb(handle, aliasKey = '') {
         if (!handle || typeof setMetaInDb !== 'function') return false;
         try {
           if (handle.name) {
             _nasShareHandles.set(String(handle.name).toLowerCase(), handle);
+          }
+          const normalizedAlias = String(aliasKey || '').trim().toLowerCase();
+          if (normalizedAlias) {
+            _nasShareHandles.set(normalizedAlias, handle);
+          }
+          if (handle.name || normalizedAlias) {
             await setMetaInDb(NAS_SHARE_HANDLES_KEY, Array.from(_nasShareHandles.entries()));
           }
           await setMetaInDb(NAS_ROOT_DIR_HANDLE_KEY, handle);
@@ -25614,6 +25625,8 @@
                   </div>
                 </div>
 
+                <div id="con-access-box" hidden style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:10px 12px;display:none;flex-direction:column;gap:8px;"></div>
+
                 <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
                   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                     <button type="button" class="btn success" id="btn-con-start" style="flex:1;min-width:220px;">▶ Start Resumable Transfer</button>
@@ -25672,17 +25685,154 @@
         const progFile = overlay.querySelector('#con-prog-file');
         const progErrors = overlay.querySelector('#con-prog-errors');
         const progAlert = overlay.querySelector('#con-prog-alert');
+        const accessBoxEl = overlay.querySelector('#con-access-box');
 
-        const getCurrentPlan = () => {
+        const skippedSourceFolders = new Set();
+        const expandedLocalRoots = new Set();
+        const autoCheckedLocalRoots = new Set();
+        const grantedLocalHandles = new Map();
+        const grantedNasHandles = new Map();
+        let accessStatusMessage = '';
+        let accessRefreshSeq = 0;
+
+        const USER_PROFILE_SUBDIR_RE = /^(appdata|pictures|documents|desktop|downloads|onedrive|videos|music|contacts|favorites|links|saved games)$/i;
+        const DRIVE_OR_USER_ROOT_RE = /^([a-z]:|users|home)$/i;
+
+        const splitRecordDirParts = (rec) => {
+          const raw = String((rec && (rec.webkitRelativePath || rec.path)) || '').replace(/\\/g, '/');
+          const parts = raw.split('/').filter(Boolean);
+          if (parts.length > 0 && rec && rec.name && parts[parts.length - 1] === rec.name) {
+            return parts.slice(0, -1);
+          }
+          return parts;
+        };
+
+        const autoDetectExpandedLocalRoots = (items) => {
+          const subdirsByTop = new Map();
+          for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            if (!it || it.source !== 'local' || !it.rec) continue;
+            const dirParts = splitRecordDirParts(it.rec);
+            const topSeg = dirParts[0] || photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder';
+            const topLower = topSeg.toLowerCase();
+            if (autoCheckedLocalRoots.has(topLower)) continue;
+            let set = subdirsByTop.get(topLower);
+            if (!set) {
+              set = new Set();
+              subdirsByTop.set(topLower, set);
+            }
+            if (dirParts.length >= 2) set.add(dirParts[1].toLowerCase());
+          }
+          for (const [topLower, subSet] of subdirsByTop.entries()) {
+            autoCheckedLocalRoots.add(topLower);
+            let profileHitCount = 0;
+            for (const sub of subSet) {
+              if (USER_PROFILE_SUBDIR_RE.test(sub)) profileHitCount++;
+            }
+            if (DRIVE_OR_USER_ROOT_RE.test(topLower) || profileHitCount >= 2) {
+              expandedLocalRoots.add(topLower);
+            }
+          }
+        };
+
+        const getSourceFolderInfo = (source, rec) => {
+          if (source !== 'local' && source !== 'nas') return null;
+          const dirParts = splitRecordDirParts(rec);
+          if (source === 'local') {
+            const topSeg = dirParts[0] || photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder';
+            const topLower = topSeg.toLowerCase();
+            if (expandedLocalRoots.has(topLower)) {
+              if (dirParts.length >= 2) {
+                const subSeg = dirParts[1];
+                const handleKey = `${topLower}/${subSeg.toLowerCase()}`;
+                return {
+                  groupKey: `local:${handleKey}`,
+                  handleKey,
+                  displayPath: `${topSeg} / ${subSeg}`,
+                  pickName: subSeg,
+                  topRootLower: topLower,
+                  isSubfolder: true
+                };
+              }
+              return {
+                groupKey: `local:${topLower}`,
+                handleKey: topLower,
+                displayPath: `${topSeg} (root files)`,
+                pickName: topSeg,
+                topRootLower: topLower,
+                isSubfolder: false
+              };
+            }
+            return {
+              groupKey: `local:${topLower}`,
+              handleKey: topLower,
+              displayPath: topSeg,
+              pickName: topSeg,
+              topRootLower: topLower,
+              isSubfolder: false
+            };
+          }
+          const topSeg = dirParts[0] || photoLibraryIndex.nasFolderName || 'NAS';
+          const topLower = topSeg.toLowerCase();
+          return {
+            groupKey: `nas:${topLower}`,
+            handleKey: topLower,
+            displayPath: topSeg,
+            pickName: topSeg,
+            topRootLower: topLower,
+            isSubfolder: false
+          };
+        };
+
+        const getCandidateHandleForGroup = (source, info) => {
+          if (!info) return null;
+          const pickLower = info.pickName.toLowerCase();
+          if (source === 'local') {
+            return grantedLocalHandles.get(info.handleKey)
+              || _localFolderHandles.get(info.handleKey)
+              || grantedLocalHandles.get(pickLower)
+              || _localFolderHandles.get(pickLower)
+              || (!info.isSubfolder && _writableLocalRootHandle && String(_writableLocalRootHandle.name || '').trim().toLowerCase() === pickLower ? _writableLocalRootHandle : null);
+          }
+          if (source === 'nas') {
+            return grantedNasHandles.get(info.handleKey)
+              || _nasShareHandles.get(info.handleKey)
+              || (_nasRootDirHandle && String(_nasRootDirHandle.name || '').trim().toLowerCase() === info.handleKey ? _nasRootDirHandle : null);
+          }
+          return null;
+        };
+
+        const getRawPlan = () => {
           const sources = {};
           overlay.querySelectorAll('.con-src-chk').forEach((chk) => {
             sources[chk.value] = Boolean(chk.checked);
           });
-          return getUniqueMasterPhotoList({
+          const raw = getUniqueMasterPhotoList({
             sources,
             skipDuplicates: Boolean(skipDupsChk.checked),
             skipScreenshots: Boolean(skipShotsChk.checked)
           });
+          autoDetectExpandedLocalRoots(raw.uniqueItems);
+          return raw;
+        };
+
+        const getCurrentPlan = () => {
+          const raw = getRawPlan();
+          if (skippedSourceFolders.size === 0) return { ...raw, folderSkippedCount: 0 };
+          const filtered = [];
+          let totalBytes = 0;
+          let folderSkippedCount = 0;
+          for (let i = 0; i < raw.uniqueItems.length; i++) {
+            const it = raw.uniqueItems[i];
+            const info = getSourceFolderInfo(it.source, it.rec);
+            if (info && skippedSourceFolders.has(info.groupKey)) {
+              folderSkippedCount++;
+              continue;
+            }
+            filtered.push(it);
+            totalBytes += Number(it.size) || 0;
+          }
+          return { ...raw, uniqueItems: filtered, totalBytes, folderSkippedCount };
         };
 
         const refreshPlanBanner = () => {
@@ -25690,12 +25840,312 @@
           const skipParts = [];
           if (plan.duplicateCopiesSkipped > 0) skipParts.push(`${plan.duplicateCopiesSkipped.toLocaleString()} duplicate copies skipped`);
           if (plan.screenshotsSkipped > 0) skipParts.push(`${plan.screenshotsSkipped.toLocaleString()} screenshots skipped`);
+          if (plan.folderSkippedCount > 0) skipParts.push(`${plan.folderSkippedCount.toLocaleString()} in skipped folders`);
           planBannerEl.textContent = `✓ ${plan.uniqueItems.length.toLocaleString()} unique photos selected (${fmtBytes(plan.totalBytes)})${skipParts.length ? ` · ${skipParts.join(', ')}` : ''}.`;
         };
-        overlay.querySelectorAll('.con-src-chk').forEach((c) => { c.onchange = refreshPlanBanner; });
-        skipDupsChk.onchange = refreshPlanBanner;
-        skipShotsChk.onchange = refreshPlanBanner;
-        refreshPlanBanner();
+
+        const refreshSourceAccessChecklist = async () => {
+          const mySeq = ++accessRefreshSeq;
+          const raw = getRawPlan();
+          const permMode = modeSel.value === 'move' ? 'readwrite' : 'read';
+          const groupMap = new Map();
+          const childSubsByTopRoot = new Map();
+
+          for (let i = 0; i < raw.uniqueItems.length; i++) {
+            const it = raw.uniqueItems[i];
+            if ((it.source !== 'local' && it.source !== 'nas') || !it.rec) continue;
+            if (permMode !== 'readwrite' && it.rec.fileObj) continue;
+
+            if (it.source === 'local') {
+              const dirParts = splitRecordDirParts(it.rec);
+              const topLower = (dirParts[0] || photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder').toLowerCase();
+              if (!expandedLocalRoots.has(topLower) && dirParts.length >= 2) {
+                let subs = childSubsByTopRoot.get(topLower);
+                if (!subs) {
+                  subs = new Set();
+                  childSubsByTopRoot.set(topLower, subs);
+                }
+                subs.add(dirParts[1].toLowerCase());
+              }
+            }
+
+            const info = getSourceFolderInfo(it.source, it.rec);
+            if (!info) continue;
+            let grp = groupMap.get(info.groupKey);
+            if (!grp) {
+              grp = { info, source: it.source, count: 0, sampleRecs: [] };
+              groupMap.set(info.groupKey, grp);
+            }
+            grp.count++;
+            if (grp.sampleRecs.length < 3) grp.sampleRecs.push(it.rec);
+          }
+
+          if (groupMap.size === 0) {
+            accessBoxEl.hidden = true;
+            accessBoxEl.style.display = 'none';
+            accessBoxEl.innerHTML = '';
+            return;
+          }
+
+          const rows = [];
+          for (const grp of groupMap.values()) {
+            const isSkipped = skippedSourceFolders.has(grp.info.groupKey);
+            let candidate = null;
+            let state = 'needs_pick';
+            if (isSkipped) {
+              state = 'skipped';
+            } else {
+              candidate = getCandidateHandleForGroup(grp.source, grp.info);
+              if (candidate) {
+                try {
+                  if (typeof candidate.queryPermission !== 'function') {
+                    state = 'ready';
+                  } else {
+                    const perm = await candidate.queryPermission({ mode: permMode });
+                    state = perm === 'granted' ? 'ready' : 'needs_perm';
+                  }
+                } catch (_) {
+                  candidate = null;
+                  state = 'needs_pick';
+                }
+              }
+            }
+            const subCount = grp.source === 'local' && !expandedLocalRoots.has(grp.info.topRootLower)
+              ? (childSubsByTopRoot.get(grp.info.topRootLower)?.size || 0)
+              : 0;
+            rows.push({ ...grp, candidate, state, canSplit: subCount >= 2 });
+          }
+
+          if (mySeq !== accessRefreshSeq) return;
+
+          rows.sort((a, b) => {
+            const aSkip = a.state === 'skipped' ? 1 : 0;
+            const bSkip = b.state === 'skipped' ? 1 : 0;
+            if (aSkip !== bSkip) return aSkip - bSkip;
+            return b.count - a.count;
+          });
+
+          const activeRows = rows.filter((r) => r.state !== 'skipped');
+          const readyCount = activeRows.filter((r) => r.state === 'ready').length;
+          const allReady = activeRows.length === 0 || readyCount === activeRows.length;
+
+          accessBoxEl.hidden = false;
+          accessBoxEl.style.display = 'flex';
+          accessBoxEl.style.background = allReady ? '#f0fdf4' : '#fffbeb';
+          accessBoxEl.style.borderColor = allReady ? '#86efac' : '#fcd34d';
+
+          const headerText = activeRows.length === 0
+            ? '🔑 Source Folder Access — All local/NAS source folders are skipped'
+            : (allReady
+              ? `🔑 Source Folder Access — All ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} ready`
+              : `🔑 Source Folder Access — ${readyCount} of ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} ready`);
+
+          accessBoxEl.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:12.5px;color:${allReady ? '#166534' : '#92400e'};">${esc(headerText)}</strong>
+            </div>
+            <div style="font-size:11.5px;color:#475569;line-height:1.4;">
+              Photos can live in as many folders, drives, or NAS shares as you want. Chrome security requires 1 click per folder below to read the original files (or click <strong>Skip</strong> on any folder you don't want to include).
+            </div>
+            ${accessStatusMessage ? `<div id="con-access-status" style="padding:6px 9px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:11.5px;">${esc(accessStatusMessage)}</div>` : ''}
+            <div id="con-access-list" style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px;"></div>
+          `;
+
+          const listEl = accessBoxEl.querySelector('#con-access-list');
+          for (const row of rows) {
+            const rowEl = document.createElement('div');
+            rowEl.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;background:${row.state === 'skipped' ? '#f1f5f9' : '#ffffff'};border:1px solid ${row.state === 'ready' ? '#86efac' : '#cbd5e1'};`;
+            const icon = row.source === 'nas' ? '🖥️' : '📁';
+            const leftEl = document.createElement('div');
+            leftEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex:1;min-width:180px;font-size:12px;';
+            leftEl.innerHTML = `<span>${icon}</span><strong style="${row.state === 'skipped' ? 'color:#64748b;text-decoration:line-through;' : 'color:#0f172a;'}">${esc(row.info.displayPath)}</strong><span class="muted" style="font-size:11px;">(${row.count.toLocaleString()} photo${row.count === 1 ? '' : 's'})</span>`;
+
+            const actEl = document.createElement('div');
+            actEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+
+            if (row.state === 'skipped') {
+              const lbl = document.createElement('span');
+              lbl.className = 'muted';
+              lbl.style.fontSize = '11px';
+              lbl.textContent = 'Skipped';
+              const incBtn = document.createElement('button');
+              incBtn.type = 'button';
+              incBtn.className = 'btn';
+              incBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              incBtn.textContent = '↩ Include';
+              incBtn.onclick = async () => {
+                skippedSourceFolders.delete(row.info.groupKey);
+                accessStatusMessage = '';
+                refreshPlanBanner();
+                await refreshSourceAccessChecklist();
+              };
+              actEl.append(lbl, incBtn);
+            } else if (row.state === 'ready') {
+              const badge = document.createElement('span');
+              badge.style.cssText = 'font-size:11.5px;font-weight:700;color:#15803d;';
+              badge.textContent = '✓ Ready';
+              const skipBtn = document.createElement('button');
+              skipBtn.type = 'button';
+              skipBtn.className = 'btn';
+              skipBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              skipBtn.textContent = 'Skip';
+              skipBtn.onclick = async () => {
+                skippedSourceFolders.add(row.info.groupKey);
+                accessStatusMessage = '';
+                refreshPlanBanner();
+                await refreshSourceAccessChecklist();
+              };
+              actEl.append(badge, skipBtn);
+            } else {
+              if (row.state === 'needs_perm' && row.candidate) {
+                const allowBtn = document.createElement('button');
+                allowBtn.type = 'button';
+                allowBtn.className = 'btn primary';
+                allowBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
+                allowBtn.textContent = `🔓 Allow "${row.info.pickName}"`;
+                allowBtn.onclick = async () => {
+                  try {
+                    const perm = await row.candidate.requestPermission({ mode: permMode });
+                    if (perm === 'granted') {
+                      const candLower = String(row.candidate.name || '').trim().toLowerCase();
+                      if (row.source === 'local') {
+                        grantedLocalHandles.set(row.info.handleKey, row.candidate);
+                        if (candLower) grantedLocalHandles.set(candLower, row.candidate);
+                        await saveLocalFolderHandleToDb(row.candidate, row.info.handleKey);
+                      } else {
+                        grantedNasHandles.set(row.info.handleKey, row.candidate);
+                        if (candLower) grantedNasHandles.set(candLower, row.candidate);
+                        await saveNasRootHandleToDb(row.candidate, row.info.handleKey);
+                      }
+                      accessStatusMessage = '';
+                      if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+                      await refreshSourceAccessChecklist();
+                      return;
+                    }
+                    accessStatusMessage = `Permission for "${row.info.pickName}" was not granted — click Locate to pick the folder directly.`;
+                  } catch (err) {
+                    accessStatusMessage = `Could not reopen "${row.info.pickName}": ${(err && err.message) || err}. Click Locate to pick the folder directly.`;
+                  }
+                  const pickLower = row.info.pickName.toLowerCase();
+                  if (row.source === 'local') {
+                    grantedLocalHandles.delete(row.info.handleKey);
+                    grantedLocalHandles.delete(pickLower);
+                    _localFolderHandles.delete(row.info.handleKey);
+                    _localFolderHandles.delete(pickLower);
+                    if (_writableLocalRootHandle === row.candidate) _writableLocalRootHandle = null;
+                  } else {
+                    grantedNasHandles.delete(row.info.handleKey);
+                    grantedNasHandles.delete(pickLower);
+                    _nasShareHandles.delete(row.info.handleKey);
+                    _nasShareHandles.delete(pickLower);
+                    if (_nasRootDirHandle === row.candidate) _nasRootDirHandle = null;
+                  }
+                  await refreshSourceAccessChecklist();
+                };
+                actEl.appendChild(allowBtn);
+              } else {
+                const locateBtn = document.createElement('button');
+                locateBtn.type = 'button';
+                locateBtn.className = 'btn primary';
+                locateBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
+                locateBtn.textContent = `📁 Locate "${row.info.pickName}"...`;
+                locateBtn.onclick = async () => {
+                  const pickerOpts = (row.source === 'local' && row.info.pickName.toLowerCase() === 'pictures')
+                    ? { mode: permMode, startIn: 'pictures' }
+                    : { mode: permMode };
+                  try {
+                    const picked = await window.showDirectoryPicker(pickerOpts);
+                    if (row.sampleRecs.length > 0) {
+                      let matched = false;
+                      for (let s = 0; s < row.sampleRecs.length; s++) {
+                        try {
+                          await resolveLocalFileInRoot(picked, row.sampleRecs[s]);
+                          matched = true;
+                          break;
+                        } catch (probeErr) {
+                          if (probeErr && probeErr.name !== 'NotFoundError') throw probeErr;
+                        }
+                      }
+                      if (!matched) {
+                        const ex = row.sampleRecs[0];
+                        accessStatusMessage = `⚠️ Selected folder "${picked.name}" did not contain "${ex.webkitRelativePath || ex.name}". Click Locate again and pick your "${row.info.pickName}" folder.`;
+                        await refreshSourceAccessChecklist();
+                        return;
+                      }
+                    }
+                    const pickedLower = String(picked.name || '').trim().toLowerCase();
+                    if (row.source === 'local') {
+                      grantedLocalHandles.set(row.info.handleKey, picked);
+                      if (pickedLower) grantedLocalHandles.set(pickedLower, picked);
+                      await saveLocalFolderHandleToDb(picked, row.info.handleKey);
+                    } else {
+                      grantedNasHandles.set(row.info.handleKey, picked);
+                      if (pickedLower) grantedNasHandles.set(pickedLower, picked);
+                      await saveNasRootHandleToDb(picked, row.info.handleKey);
+                    }
+                    accessStatusMessage = '';
+                    if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+                    await refreshSourceAccessChecklist();
+                  } catch (err) {
+                    if (err && err.name === 'AbortError') return;
+                    const msg = (err && err.message) ? err.message : String(err || 'Could not open folder');
+                    if ((err && err.name === 'SecurityError') || /SecurityError|system files/i.test(msg)) {
+                      accessStatusMessage = row.canSplit
+                        ? `⚠️ Chrome blocks opening system/user root folder "${row.info.pickName}". Click "📂 Split" to grant its individual photo subfolders, or click "Skip".`
+                        : `⚠️ Chrome blocks opening system/user root folder "${row.info.pickName}". Click "Skip" to exclude it and continue with your other folders.`;
+                    } else {
+                      accessStatusMessage = `⚠️ ${msg}`;
+                    }
+                    await refreshSourceAccessChecklist();
+                  }
+                };
+                actEl.appendChild(locateBtn);
+              }
+
+              if (row.canSplit) {
+                const splitBtn = document.createElement('button');
+                splitBtn.type = 'button';
+                splitBtn.className = 'btn';
+                splitBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+                splitBtn.textContent = '📂 Split';
+                splitBtn.title = `Break "${row.info.displayPath}" into its individual subfolders`;
+                splitBtn.onclick = async () => {
+                  expandedLocalRoots.add(row.info.topRootLower);
+                  accessStatusMessage = '';
+                  refreshPlanBanner();
+                  await refreshSourceAccessChecklist();
+                };
+                actEl.appendChild(splitBtn);
+              }
+
+              const skipBtn = document.createElement('button');
+              skipBtn.type = 'button';
+              skipBtn.className = 'btn';
+              skipBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              skipBtn.textContent = 'Skip';
+              skipBtn.onclick = async () => {
+                skippedSourceFolders.add(row.info.groupKey);
+                accessStatusMessage = '';
+                refreshPlanBanner();
+                await refreshSourceAccessChecklist();
+              };
+              actEl.appendChild(skipBtn);
+            }
+
+            rowEl.append(leftEl, actEl);
+            listEl.appendChild(rowEl);
+          }
+        };
+
+        const refreshPlanAndAccess = () => {
+          refreshPlanBanner();
+          refreshSourceAccessChecklist();
+        };
+        overlay.querySelectorAll('.con-src-chk').forEach((c) => { c.onchange = refreshPlanAndAccess; });
+        skipDupsChk.onchange = refreshPlanAndAccess;
+        skipShotsChk.onchange = refreshPlanAndAccess;
+        modeSel.onchange = refreshPlanAndAccess;
+        refreshPlanAndAccess();
 
         pickNasBtn.onclick = async () => {
           if (typeof window.showDirectoryPicker !== 'function') {
@@ -25924,6 +26374,82 @@
           const needsNasDisk = nasDiskItems.length > 0;
 
           try {
+            const missingFolders = [];
+            if (needsLocalDisk) {
+              const localMode = actionMode === 'move' ? 'readwrite' : 'read';
+              const distinctLocalFolders = new Map();
+              for (let i = 0; i < localDiskItems.length; i++) {
+                const rec = localDiskItems[i].rec;
+                const info = getSourceFolderInfo('local', rec);
+                if (info && !distinctLocalFolders.has(info.handleKey)) {
+                  distinctLocalFolders.set(info.handleKey, info);
+                }
+              }
+              for (const info of distinctLocalFolders.values()) {
+                const candidate = getCandidateHandleForGroup('local', info);
+                let grantedHandle = null;
+                if (candidate) {
+                  try {
+                    const perm = typeof candidate.queryPermission === 'function'
+                      ? await candidate.queryPermission({ mode: localMode })
+                      : 'granted';
+                    if (perm === 'granted') grantedHandle = candidate;
+                  } catch (_) {}
+                }
+                if (grantedHandle) {
+                  srcLocalHandlesByFolder.set(info.handleKey, grantedHandle);
+                  srcLocalHandlesByFolder.set(info.pickName.toLowerCase(), grantedHandle);
+                  if (!srcLocalHandle) srcLocalHandle = grantedHandle;
+                } else {
+                  missingFolders.push(info.displayPath);
+                }
+              }
+            }
+            if (needsNasDisk) {
+              const nasPermMode = actionMode === 'move' ? 'readwrite' : 'read';
+              const distinctNasShares = new Map();
+              for (let i = 0; i < nasDiskItems.length; i++) {
+                const rec = nasDiskItems[i].rec;
+                const info = getSourceFolderInfo('nas', rec);
+                if (info && !distinctNasShares.has(info.handleKey)) {
+                  distinctNasShares.set(info.handleKey, info);
+                }
+              }
+              for (const info of distinctNasShares.values()) {
+                const candidate = getCandidateHandleForGroup('nas', info);
+                let grantedHandle = null;
+                if (candidate) {
+                  try {
+                    const perm = typeof candidate.queryPermission === 'function'
+                      ? await candidate.queryPermission({ mode: nasPermMode })
+                      : 'granted';
+                    if (perm === 'granted') grantedHandle = candidate;
+                  } catch (_) {}
+                }
+                if (grantedHandle) {
+                  srcNasHandlesByShare.set(info.handleKey, grantedHandle);
+                  if (!srcNasHandle) srcNasHandle = grantedHandle;
+                } else {
+                  missingFolders.push(info.displayPath);
+                }
+              }
+            }
+            if (missingFolders.length > 0) {
+              await refreshSourceAccessChecklist();
+              if (accessBoxEl && typeof accessBoxEl.scrollIntoView === 'function') {
+                accessBoxEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              }
+              progWrap.hidden = false;
+              if (progCounts) progCounts.textContent = 'Waiting for 1-click folder access above';
+              if (progFile) progFile.textContent = '';
+              if (progErrors) { progErrors.hidden = true; progErrors.innerHTML = ''; }
+              if (progAlert) {
+                progAlert.hidden = false;
+                progAlert.innerHTML = `<div><strong>🔑 Folder access needed before starting:</strong> Click the blue <strong>Allow</strong> / <strong>Locate</strong> button (or <strong>Skip</strong>) in <strong>Source Folder Access</strong> above for: <strong>${esc(missingFolders.join(', '))}</strong>. Then click <strong>Start Resumable Transfer</strong>.</div>`;
+              }
+              notify(`Grant or skip folder access above first (${missingFolders.join(', ')}).`);
+              return;
+            }
             if (needsGdToken) {
               if (!driveUtil || !hub) throw new Error('Google Drive module is still loading.');
               driveToken = (useGdDest || actionMode === 'move')
@@ -25937,83 +26463,6 @@
                 : await ensureOneDriveReadToken(false);
               odTokenFetchedAt = Date.now();
             }
-            if (needsLocalDisk) {
-              const localMode = actionMode === 'move' ? 'readwrite' : 'read';
-              const distinctLocalFolders = new Map();
-              for (let i = 0; i < localDiskItems.length; i++) {
-                const rec = localDiskItems[i].rec;
-                const raw = String((rec && (rec.webkitRelativePath || rec.path)) || '').replace(/\\/g, '/');
-                const seg = raw.split('/').filter(Boolean)[0] || expectedLocalRoot || 'Local Folder';
-                const key = seg.toLowerCase();
-                if (!distinctLocalFolders.has(key)) {
-                  distinctLocalFolders.set(key, { displayName: seg, sampleRec: rec });
-                }
-              }
-              for (const [key, info] of distinctLocalFolders.entries()) {
-                let h = await hasReadyLocalFolderHandle(info.displayName, localMode);
-                if (!h) {
-                  const destLabel = useGdDest && useNasDest
-                    ? 'Google Drive and your destination folder'
-                    : (useGdDest ? 'Google Drive' : 'your destination folder');
-                  const proceedPick = window.confirm(
-                    `Permission needed to read Local Folder "${info.displayName}"\n\n` +
-                    `To read your source photos from "${info.displayName}" and upload/copy them to ${destLabel}, Chrome needs you to select the "${info.displayName}" folder once in File Explorer.\n\n` +
-                    `Click OK to open File Explorer and select "${info.displayName}" (or click Cancel to uncheck Local Folder or use Scan Folder → Pictures).`
-                  );
-                  if (!proceedPick) {
-                    const cancelErr = new Error(`Cancelled selecting "${info.displayName}". To transfer without selecting it, uncheck "Local Folder" under Source Libraries or re-scan only specific photo folders like "Pictures".`);
-                    cancelErr.userCancelledLocal = true;
-                    throw cancelErr;
-                  }
-                  h = await ensureWritableLocalFolderHandle(info.displayName, { mode: localMode });
-                }
-                if (info.sampleRec) {
-                  try {
-                    await resolveLocalFileInRoot(h, info.sampleRec);
-                  } catch (probeErr) {
-                    if (probeErr && probeErr.name === 'NotFoundError') {
-                      const pickAgain = window.confirm(
-                        `The selected folder "${h.name}" does not contain "${info.sampleRec.webkitRelativePath || info.sampleRec.name}".\n\nClick OK to pick your "${info.displayName}" folder now, or Cancel to continue anyway.`
-                      );
-                      if (pickAgain) {
-                        h = await ensureWritableLocalFolderHandle(info.displayName, { mode: localMode, forcePick: true });
-                      }
-                    }
-                  }
-                }
-                srcLocalHandlesByFolder.set(key, h);
-                if (!srcLocalHandle) srcLocalHandle = h;
-              }
-            }
-            if (needsNasDisk) {
-              const nasPermMode = actionMode === 'move' ? 'readwrite' : 'read';
-              for (let i = 0; i < nasDiskItems.length; i++) {
-                const raw = String((nasDiskItems[i].rec && (nasDiskItems[i].rec.webkitRelativePath || nasDiskItems[i].rec.path)) || '').replace(/\\/g, '/');
-                const dispSeg = raw.split('/').filter(Boolean)[0] || (photoLibraryIndex.nasFolderName || 'NAS');
-                const seg = dispSeg.toLowerCase();
-                if (!srcNasHandlesByShare.has(seg)) {
-                  const candidate = (seg && _nasShareHandles.get(seg)) || _nasRootDirHandle;
-                  let alreadyGranted = false;
-                  if (candidate) {
-                    try {
-                      if ((await candidate.queryPermission({ mode: nasPermMode })) === 'granted') alreadyGranted = true;
-                    } catch (_) {}
-                  }
-                  if (!alreadyGranted) {
-                    const proceedNas = window.confirm(
-                      `Permission needed to read NAS share "${dispSeg}"\n\n` +
-                      `Click OK to open File Explorer and select your "${dispSeg}" NAS share folder once so photos can be copied from it.`
-                    );
-                    if (!proceedNas) {
-                      throw new Error(`Cancelled selecting NAS share "${dispSeg}".`);
-                    }
-                  }
-                  const h = await getNasHandleForRecord(nasDiskItems[i].rec, nasPermMode);
-                  srcNasHandlesByShare.set(seg, h);
-                  if (!srcNasHandle) srcNasHandle = h;
-                }
-              }
-            }
             if (useGdDest) {
               gdTargetRootId = await withDriveTokenRetry((tok) =>
                 driveUtil.ensureDriveFolderPath(tok, 'root', [safeSeg(gdFolderName, 'Family_History_Unique_Master')], new Map(), new Map())
@@ -26026,12 +26475,8 @@
             if (progFile) progFile.textContent = '';
             if (progErrors) { progErrors.hidden = true; progErrors.innerHTML = ''; }
             if (progAlert) {
-              const isSecurityOrSystem = /SecurityError|system files|userCancelledLocal|jviol/i.test(`${(prepErr && prepErr.name) || ''} ${prepMsg}`);
-              const tipHtml = isSecurityOrSystem
-                ? '<div style="margin-top:4px;font-size:11.5px;"><strong>Tip:</strong> Chrome blocks selecting an entire user/C: root folder like <code>C:\\Users\\jviol</code>. Either uncheck <strong>Local Folder</strong> under Step 1 above (or click <strong>Scan Folder → Clear Local Index</strong> and scan only <code>Pictures</code> / <code>Documents</code>).</div>'
-                : '';
               progAlert.hidden = false;
-              progAlert.innerHTML = `<div><strong>⚠️ Transfer setup stopped:</strong> ${esc(prepMsg)}${tipHtml}</div>`;
+              progAlert.innerHTML = `<div><strong>⚠️ Transfer setup stopped:</strong> ${esc(prepMsg)}</div>`;
             }
             notify(`Transfer setup cancelled: ${prepMsg}`);
             return;
@@ -26116,16 +26561,14 @@
           const readEntryFile = async (entry) => {
             if (entry.rec && entry.rec.fileObj) return entry.rec.fileObj;
             if (entry.source === 'local') {
-              const raw = String((entry.rec && (entry.rec.webkitRelativePath || entry.rec.path)) || '').replace(/\\/g, '/');
-              const seg = (raw.split('/').filter(Boolean)[0] || expectedLocalRoot || photoLibraryIndex.localFolderName || rootFolderName || '').toLowerCase();
-              const localHandle = (seg && srcLocalHandlesByFolder.get(seg)) || srcLocalHandle;
+              const info = getSourceFolderInfo('local', entry.rec);
+              const localHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || srcLocalHandlesByFolder.get(info.pickName.toLowerCase()))) || srcLocalHandle;
               const res = await resolveLocalFileInRoot(localHandle, entry.rec);
               return await res.fileHandle.getFile();
             }
             if (entry.source === 'nas') {
-              const raw = String((entry.rec && (entry.rec.webkitRelativePath || entry.rec.path)) || '').replace(/\\/g, '/');
-              const seg = (raw.split('/').filter(Boolean)[0] || photoLibraryIndex.nasFolderName || 'nas').toLowerCase();
-              const shareHandle = srcNasHandlesByShare.get(seg) || srcNasHandle;
+              const info = getSourceFolderInfo('nas', entry.rec);
+              const shareHandle = (info && srcNasHandlesByShare.get(info.handleKey)) || srcNasHandle;
               const res = await resolveLocalFileInRoot(shareHandle, entry.rec);
               return await res.fileHandle.getFile();
             }
@@ -26224,7 +26667,7 @@
             } else if (reauthProvider === 'onedrive') {
               actionHtml = '<button type="button" class="btn sm primary" id="btn-con-alert-reauth">🔑 Re-Sign In to OneDrive &amp; Resume</button>';
             } else if (pickSourceType === 'local' || pickSourceType === 'nas') {
-              actionHtml = `<button type="button" class="btn sm primary" id="btn-con-alert-picksrc">📁 Pick "${esc(pickSourceLabel || (pickSourceType === 'local' ? 'Pictures' : 'NAS'))}" Folder &amp; Resume</button> <button type="button" class="btn sm" id="btn-con-alert-resume">▶ Skip Missing &amp; Continue</button>`;
+              actionHtml = `<button type="button" class="btn sm primary" id="btn-con-alert-picksrc">📁 Pick "${esc(pickSourceLabel || (pickSourceType === 'local' ? 'Local Folder' : 'NAS'))}" Folder &amp; Resume</button> <button type="button" class="btn sm" id="btn-con-alert-resume">▶ Skip Missing &amp; Continue</button>`;
             }
             progAlert.hidden = false;
             progAlert.innerHTML = `
@@ -26269,14 +26712,18 @@
                 try {
                   if (pickSourceType === 'local') {
                     const pickedLocal = await ensureWritableLocalFolderHandle(pickSourceLabel || expectedLocalRoot, { mode: permMode, forcePick: true });
-                    const pKey = String(pickSourceLabel || pickedLocal.name || expectedLocalRoot || '').toLowerCase();
+                    const pKey = String(pickShareKey || pickSourceLabel || pickedLocal.name || expectedLocalRoot || '').toLowerCase();
                     if (pKey) srcLocalHandlesByFolder.set(pKey, pickedLocal);
+                    if (pickShareKey) await saveLocalFolderHandleToDb(pickedLocal, pickShareKey);
                     if (pickedLocal.name) srcLocalHandlesByFolder.set(String(pickedLocal.name).toLowerCase(), pickedLocal);
                     srcLocalHandle = pickedLocal;
                     consecutiveLocalNotFound = 0;
                   } else {
                     const picked = await ensureNasFolderHandle(permMode, pickSourceLabel || 'NAS');
-                    if (pickShareKey) srcNasHandlesByShare.set(pickShareKey, picked);
+                    if (pickShareKey) {
+                      srcNasHandlesByShare.set(pickShareKey, picked);
+                      await saveNasRootHandleToDb(picked, pickShareKey);
+                    }
                     srcNasHandle = picked;
                     consecutiveNasNotFound = 0;
                   }
@@ -26432,10 +26879,9 @@
                     gdReservedKey = '';
                   }
                   if (actionMode === 'move') {
-                    const rawNasPath = String((entry.rec && (entry.rec.webkitRelativePath || entry.rec.path)) || '').replace(/\\/g, '/');
-                    const nasSeg = (rawNasPath.split('/').filter(Boolean)[0] || photoLibraryIndex.nasFolderName || 'nas').toLowerCase();
-                    const moveNasHandle = srcNasHandlesByShare.get(nasSeg) || srcNasHandle;
-                    const moveLocalHandle = srcLocalHandlesByFolder.get(nasSeg) || srcLocalHandle;
+                    const moveInfo = getSourceFolderInfo(entry.source, entry.rec);
+                    const moveNasHandle = (moveInfo && entry.source === 'nas' && srcNasHandlesByShare.get(moveInfo.handleKey)) || srcNasHandle;
+                    const moveLocalHandle = (moveInfo && entry.source === 'local' && (srcLocalHandlesByFolder.get(moveInfo.handleKey) || srcLocalHandlesByFolder.get(moveInfo.pickName.toLowerCase()))) || srcLocalHandle;
                     const sameLocalDest = entry.source === 'local' && useNasDest && moveLocalHandle && destDirHandle && await moveLocalHandle.isSameEntry(destDirHandle).catch(() => false) && layoutMode === 'source_path';
                     const sameNasDest = entry.source === 'nas' && useNasDest && moveNasHandle && destDirHandle && await moveNasHandle.isSameEntry(destDirHandle).catch(() => false) && layoutMode === 'source_path';
                     if (entry.source === 'gdrive' && !(useGdDest && skipAlreadyInDrive)) {
@@ -26492,18 +26938,18 @@
                     showPauseAlert('Your Google Drive storage is full! Free up space in Google Drive (or click Stop and switch Destination to NAS / Local Folder instead).');
                   }
                 } else if (isNotFound && entry.source === 'local' && !paused && ++consecutiveLocalNotFound === 3) {
-                  const rawLocalPath = String((entry.rec && (entry.rec.webkitRelativePath || entry.rec.path)) || '').replace(/\\/g, '/');
-                  const localDisplay = rawLocalPath.split('/').filter(Boolean)[0] || expectedLocalRoot || 'Pictures';
+                  const localInfo = getSourceFolderInfo('local', entry.rec);
+                  const localDisplay = (localInfo && localInfo.pickName) || expectedLocalRoot || 'Local Folder';
                   retryQueue.push(entry);
                   consecutiveLocalNotFound = 0;
                   showPauseAlert(
                     `Could not find files like "${entry.webkitRelativePath || entry.name}" inside your currently selected local folder. Click below to pick your "${localDisplay}" folder and retry cleanly!`,
-                    { pickSourceType: 'local', pickSourceLabel: localDisplay }
+                    { pickSourceType: 'local', pickSourceLabel: localDisplay, pickShareKey: localInfo ? localInfo.handleKey : '' }
                   );
                 } else if (isNotFound && entry.source === 'nas' && !paused && ++consecutiveNasNotFound === 3) {
-                  const rawNasPath = String((entry.rec && (entry.rec.webkitRelativePath || entry.rec.path)) || '').replace(/\\/g, '/');
-                  const seg = (rawNasPath.split('/').filter(Boolean)[0] || photoLibraryIndex.nasFolderName || 'nas').toLowerCase();
-                  const shareDisplay = rawNasPath.split('/').filter(Boolean)[0] || (photoLibraryIndex.nasFolderName || 'NAS');
+                  const nasInfo = getSourceFolderInfo('nas', entry.rec);
+                  const shareDisplay = (nasInfo && nasInfo.pickName) || (photoLibraryIndex.nasFolderName || 'NAS');
+                  const seg = (nasInfo && nasInfo.handleKey) || shareDisplay.toLowerCase();
                   retryQueue.push(entry);
                   consecutiveNasNotFound = 0;
                   showPauseAlert(
