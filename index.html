@@ -6027,7 +6027,10 @@
         return `${base}_${Date.now()}${ext}`;
       }
 
-      async function resolveLocalFileInRoot(rootHandle, rec) {
+      const _rootHandleIds = new WeakMap();
+      let _nextRootHandleId = 1;
+
+      async function resolveLocalFileInRoot(rootHandle, rec, dirCache = null) {
         const rawPath = String(rec.webkitRelativePath || rec.path || rec.name || '').replace(/\\/g, '/');
         let parts = rawPath.split('/').filter(Boolean);
         const rootLower = String(rootHandle.name || '').toLowerCase();
@@ -6044,8 +6047,32 @@
           ? parts.slice(0, -1)
           : parts;
         let curDir = rootHandle;
-        for (let i = 0; i < dirParts.length; i++) {
-          curDir = await curDir.getDirectoryHandle(dirParts[i]);
+        if (dirCache && dirParts.length > 0) {
+          let rootId = _rootHandleIds.get(rootHandle);
+          if (!rootId) {
+            rootId = _nextRootHandleId++;
+            _rootHandleIds.set(rootHandle, rootId);
+          }
+          let accKey = `${rootId}`;
+          for (let i = 0; i < dirParts.length; i++) {
+            const seg = dirParts[i];
+            accKey += `/${seg.toLowerCase()}`;
+            const cacheKey = accKey;
+            let p = dirCache.get(cacheKey);
+            if (!p) {
+              const parentDir = curDir;
+              p = parentDir.getDirectoryHandle(seg).catch((err) => {
+                dirCache.delete(cacheKey);
+                throw err;
+              });
+              dirCache.set(cacheKey, p);
+            }
+            curDir = await p;
+          }
+        } else {
+          for (let i = 0; i < dirParts.length; i++) {
+            curDir = await curDir.getDirectoryHandle(dirParts[i]);
+          }
         }
         const fileHandle = await curDir.getFileHandle(fileName);
         return { parentDir: curDir, fileHandle, fileName };
@@ -25593,8 +25620,10 @@
                     <div>
                       <label for="con-workers" style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">Transfer Speed (Parallel Threads):</label>
                       <select id="con-workers" style="width:100%;padding:6px 8px;border:1px solid var(--control);border-radius:6px;font-size:12.5px;background:#ffffff;">
-                        <option value="6" selected>Fast — 6 parallel threads (Recommended)</option>
-                        <option value="8">Turbo — 8 parallel threads</option>
+                        <option value="16">Max — 16 parallel threads</option>
+                        <option value="12">Turbo — 12 parallel threads</option>
+                        <option value="8" selected>Fast — 8 parallel threads (Recommended)</option>
+                        <option value="6">Standard — 6 parallel threads</option>
                         <option value="4">Balanced — 4 parallel threads</option>
                         <option value="1">Gentle — 1 thread</option>
                       </select>
@@ -25646,6 +25675,7 @@
                     </div>
                     <div id="con-prog-errors" hidden style="padding:7px 10px;border-radius:7px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:11.5px;display:flex;flex-direction:column;gap:4px;"></div>
                     <div id="con-prog-alert" hidden style="padding:9px 11px;border-radius:8px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:12px;display:flex;flex-direction:column;gap:6px;"></div>
+                    <div id="con-speed-tip" hidden style="font-size:11px;color:#475569;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:5px 8px;"></div>
                   </div>
                 </div>
               `}
@@ -25687,6 +25717,7 @@
         const progFile = overlay.querySelector('#con-prog-file');
         const progErrors = overlay.querySelector('#con-prog-errors');
         const progAlert = overlay.querySelector('#con-prog-alert');
+        const speedTipEl = overlay.querySelector('#con-speed-tip');
         const accessBoxEl = overlay.querySelector('#con-access-box');
 
         const skippedSourceFolders = new Set();
@@ -26313,7 +26344,7 @@
           }
 
           const layoutMode = layoutSel.value || 'ym';
-          const workerCount = Math.max(1, Math.min(8, Number(workersSel && workersSel.value) || 6));
+          const workerCount = Math.max(1, Math.min(16, Number(workersSel && workersSel.value) || 8));
           const gdFolderName = (gdFolderInp.value || '').trim() || 'Family_History_Unique_Master';
           const skipAlreadyInDrive = Boolean(skipAlreadyGdChk.checked);
           const hub = window.CloudImportHub;
@@ -26321,9 +26352,11 @@
 
           let driveToken = '';
           let driveTokenFetchedAt = 0;
+          let lastDriveProactiveRefreshAt = 0;
           let _driveRefreshInFlight = null;
           let odToken = '';
           let odTokenFetchedAt = 0;
+          let lastOdProactiveRefreshAt = 0;
           let _odRefreshInFlight = null;
           let srcLocalHandle = null;
           const srcLocalHandlesByFolder = new Map();
@@ -26360,7 +26393,9 @@
           };
 
           const withDriveTokenRetry = async (fn) => {
-            if (driveTokenFetchedAt > 0 && Date.now() - driveTokenFetchedAt > 45 * 60 * 1000) {
+            const nowMs = Date.now();
+            if (driveTokenFetchedAt > 0 && nowMs - driveTokenFetchedAt > 45 * 60 * 1000 && nowMs - lastDriveProactiveRefreshAt > 5 * 60 * 1000) {
+              lastDriveProactiveRefreshAt = nowMs;
               await trySilentRefreshDriveToken(false);
             }
             try {
@@ -26408,7 +26443,9 @@
           };
 
           const withOneDriveRetry = async (fn) => {
-            if (odTokenFetchedAt > 0 && Date.now() - odTokenFetchedAt > 45 * 60 * 1000) {
+            const nowMs = Date.now();
+            if (odTokenFetchedAt > 0 && nowMs - odTokenFetchedAt > 45 * 60 * 1000 && nowMs - lastOdProactiveRefreshAt > 5 * 60 * 1000) {
+              lastOdProactiveRefreshAt = nowMs;
               await trySilentRefreshOneDriveToken();
             }
             try {
@@ -26570,6 +26607,7 @@
             progAlert.innerHTML = '';
           }
 
+          const srcDirCache = new Map();
           const nasDirCache = new Map();
           const nasDirPromiseCache = new Map();
           const nasFilesCache = new Map();
@@ -26595,9 +26633,7 @@
               try {
                 for await (const [name, handle] of cur.entries()) {
                   if (handle.kind === 'file') {
-                    let sz = 0;
-                    try { sz = (await handle.getFile()).size || 0; } catch (_) {}
-                    filesMap.set(name.toLowerCase(), { name, size: sz });
+                    filesMap.set(name.toLowerCase(), { name, handle, size: -1 });
                   }
                 }
               } catch (_) {}
@@ -26630,13 +26666,13 @@
             if (entry.source === 'local') {
               const info = getSourceFolderInfo('local', entry.rec);
               const localHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || srcLocalHandlesByFolder.get(info.pickName.toLowerCase()))) || srcLocalHandle;
-              const res = await resolveLocalFileInRoot(localHandle, entry.rec);
+              const res = await resolveLocalFileInRoot(localHandle, entry.rec, srcDirCache);
               return await res.fileHandle.getFile();
             }
             if (entry.source === 'nas') {
               const info = getSourceFolderInfo('nas', entry.rec);
               const shareHandle = (info && srcNasHandlesByShare.get(info.handleKey)) || srcNasHandle;
-              const res = await resolveLocalFileInRoot(shareHandle, entry.rec);
+              const res = await resolveLocalFileInRoot(shareHandle, entry.rec, srcDirCache);
               return await res.fileHandle.getFile();
             }
             if (entry.source === 'gdrive') {
@@ -26820,17 +26856,31 @@
             }
           };
 
+          const speedSamples = [{ t: startedAt, done: 0, bytes: 0 }];
           const updateProgressUi = async (currentFileName = '', force = false) => {
             const now = Date.now();
             if (!force && now - lastUiAt <= 150) return;
             lastUiAt = now;
             const doneCount = Math.min(total, Math.max(0, processedCount));
             const pct = Math.max(2, Math.round((doneCount / Math.max(1, total)) * 100));
-            const elapsedSec = Math.max(1, (now - startedAt) / 1000);
-            const perMin = Math.round((doneCount / elapsedSec) * 60);
-            const mbSec = (bytesMoved / 1048576 / elapsedSec).toFixed(1);
+            speedSamples.push({ t: now, done: doneCount, bytes: bytesMoved });
+            while (speedSamples.length > 2 && now - speedSamples[1].t > 30000) {
+              speedSamples.shift();
+            }
+            const baseSample = speedSamples[0];
+            const winSec = (now - baseSample.t) / 1000;
+            const elapsedSec = winSec >= 3 ? winSec : Math.max(1, (now - startedAt) / 1000);
+            const deltaDone = winSec >= 3 ? Math.max(0, doneCount - baseSample.done) : doneCount;
+            const deltaBytes = winSec >= 3 ? Math.max(0, bytesMoved - baseSample.bytes) : bytesMoved;
+            const perMin = Math.round((deltaDone / elapsedSec) * 60);
+            const mbSec = (deltaBytes / 1048576 / elapsedSec).toFixed(1);
+            let etaText = '';
+            if (perMin > 0 && doneCount < total) {
+              const remMin = Math.max(1, Math.round((total - doneCount) / perMin));
+              etaText = remMin >= 60 ? ` · ~${Math.floor(remMin / 60)}h ${remMin % 60}m left` : ` · ~${remMin}m left`;
+            }
             progBar.style.width = `${pct}%`;
-            progCounts.textContent = `${doneCount.toLocaleString()} / ${total.toLocaleString()} · ${transferred.toLocaleString()} copied · ${skipped.toLocaleString()} skipped · ${failed.toLocaleString()} failed · ${fmtBytes(bytesMoved)} (${perMin.toLocaleString()}/min · ${mbSec} MB/s)`;
+            progCounts.textContent = `${doneCount.toLocaleString()} / ${total.toLocaleString()} · ${transferred.toLocaleString()} copied · ${skipped.toLocaleString()} skipped · ${failed.toLocaleString()} failed · ${fmtBytes(bytesMoved)} (${perMin.toLocaleString()}/min · ${mbSec} MB/s${etaText})`;
             if (currentFileName) {
               progFile.textContent = paused ? `Paused at ${currentFileName}` : currentFileName;
             }
@@ -26864,6 +26914,14 @@
                 if (useNasDest) {
                   nasCtx = await getNasDirAndFiles(destInfo.dirParts);
                   const existingNas = nasCtx.filesMap.get(destInfo.fileName.toLowerCase());
+                  if (existingNas && !existingNas.pending && existingNas.size < 0 && entry.size > 0 && existingNas.handle) {
+                    if (!existingNas._sizePromise) {
+                      existingNas._sizePromise = existingNas.handle.getFile()
+                        .then((f) => { existingNas.size = f.size || 0; })
+                        .catch(() => { existingNas.size = 0; });
+                    }
+                    await existingNas._sizePromise;
+                  }
                   if (existingNas && !existingNas.pending && (entry.size === 0 || existingNas.size === entry.size)) {
                     nasNeedsWrite = false;
                   } else {
@@ -26916,34 +26974,42 @@
                   reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, 'Skipped', 'Already present at destination']);
                 } else {
                   const fileObj = await readEntryFile(entry);
+                  const writeTasks = [];
                   if (nasNeedsWrite && nasCtx) {
-                    const dstHandle = await nasCtx.dirHandle.getFileHandle(nasTargetName, { create: true });
-                    const writable = await dstHandle.createWritable();
-                    try {
-                      await writable.write(fileObj);
-                    } finally {
-                      try { await writable.close(); } catch (_) {}
-                    }
-                    nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: fileObj.size || entry.size || 0 });
-                    nasReservedKey = '';
+                    writeTasks.push((async () => {
+                      const dstHandle = await nasCtx.dirHandle.getFileHandle(nasTargetName, { create: true });
+                      const writable = await dstHandle.createWritable({ keepExistingData: false });
+                      try {
+                        await writable.write(fileObj);
+                      } finally {
+                        try { await writable.close(); } catch (_) {}
+                      }
+                      nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: fileObj.size || entry.size || 0 });
+                      nasReservedKey = '';
+                    })());
                   }
                   if (gdNeedsWrite && gdFolderId) {
-                    const gdRel = [...destInfo.dirParts, gdTargetName].join('/');
-                    const up = await withDriveTokenRetry((tok) =>
-                      driveUtil.uploadFileToDrive(tok, gdTargetRootId, gdRel, fileObj, gdFolderCache, gdFolderPromiseCache)
-                    );
-                    if (gdFilesMap && up && up.id) {
-                      gdFilesMap.set(gdReservedKey, {
-                        id: up.id,
-                        name: gdTargetName,
-                        size: Number(up.size) || fileObj.size || 0,
-                        md5Checksum: (up.md5Checksum || '').toLowerCase()
-                      });
-                    } else if (gdFilesMap && gdReservedKey) {
-                      const prev = gdFilesMap.get(gdReservedKey);
-                      if (prev && prev.pending) gdFilesMap.delete(gdReservedKey);
-                    }
-                    gdReservedKey = '';
+                    writeTasks.push((async () => {
+                      const gdRel = [...destInfo.dirParts, gdTargetName].join('/');
+                      const up = await withDriveTokenRetry((tok) =>
+                        driveUtil.uploadFileToDrive(tok, gdTargetRootId, gdRel, fileObj, gdFolderCache, gdFolderPromiseCache)
+                      );
+                      if (gdFilesMap && up && up.id) {
+                        gdFilesMap.set(gdReservedKey, {
+                          id: up.id,
+                          name: gdTargetName,
+                          size: Number(up.size) || fileObj.size || 0,
+                          md5Checksum: (up.md5Checksum || '').toLowerCase()
+                        });
+                      } else if (gdFilesMap && gdReservedKey) {
+                        const prev = gdFilesMap.get(gdReservedKey);
+                        if (prev && prev.pending) gdFilesMap.delete(gdReservedKey);
+                      }
+                      gdReservedKey = '';
+                    })());
+                  }
+                  if (writeTasks.length > 0) {
+                    await Promise.all(writeTasks);
                   }
                   if (actionMode === 'move') {
                     const moveInfo = getSourceFolderInfo(entry.source, entry.rec);
@@ -27042,11 +27108,65 @@
             }
           };
 
+          let wakeLockSentinel = null;
+          let releaseWebLock = null;
+          let transferDone = false;
+          const requestWakeLockSafe = async () => {
+            if (!running || document.hidden) return;
+            try {
+              if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+                wakeLockSentinel = await navigator.wakeLock.request('screen');
+              }
+            } catch (_) {}
+          };
+          const updateSpeedTip = () => {
+            if (!speedTipEl) return;
+            speedTipEl.hidden = false;
+            if (document.hidden) {
+              speedTipEl.style.background = '#fffbeb';
+              speedTipEl.style.borderColor = '#fcd34d';
+              speedTipEl.style.color = '#92400e';
+              speedTipEl.textContent = '⚠️ Chrome throttles background tabs (up to 50× slower). Keep this tab visible in its own window for full speed.';
+            } else {
+              speedTipEl.style.background = '#f1f5f9';
+              speedTipEl.style.borderColor = '#cbd5e1';
+              speedTipEl.style.color = '#475569';
+              speedTipEl.textContent = '💡 Speed tip: Keep this tab visible in its own Chrome window (not behind another tab or minimized) so Chrome does not throttle transfers.';
+            }
+          };
+          const onVisChange = () => {
+            updateSpeedTip();
+            if (!document.hidden && running && !wakeLockSentinel) {
+              requestWakeLockSafe();
+            }
+          };
+          document.addEventListener('visibilitychange', onVisChange);
+          updateSpeedTip();
+          requestWakeLockSafe();
+          try {
+            if (navigator.locks && typeof navigator.locks.request === 'function') {
+              navigator.locks.request('fhp-consolidate-transfer', () => (
+                transferDone ? Promise.resolve() : new Promise((res) => { releaseWebLock = res; })
+              )).catch(() => {});
+            }
+          } catch (_) {}
+
           try {
             await Promise.all(Array.from({ length: workerCount }, () => transferWorker()));
             await updateProgressUi('', true);
           } finally {
             running = false;
+            transferDone = true;
+            document.removeEventListener('visibilitychange', onVisChange);
+            if (wakeLockSentinel) {
+              try { await wakeLockSentinel.release(); } catch (_) {}
+              wakeLockSentinel = null;
+            }
+            if (releaseWebLock) {
+              try { releaseWebLock(); } catch (_) {}
+              releaseWebLock = null;
+            }
+            if (speedTipEl) speedTipEl.hidden = true;
             startBtn.disabled = false;
             pauseBtn.hidden = true;
             stopBtn.hidden = true;

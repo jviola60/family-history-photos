@@ -398,11 +398,14 @@ export async function uploadFileToDrive(token, rootFolderId, relPath, file, fold
   const fileName = parts.pop() || file.name;
   const parentId = await ensureDriveFolderPath(token, rootFolderId, parts, folderCache, folderPromiseCache);
 
-  let fileBuf;
-  try {
-    fileBuf = await file.arrayBuffer();
-  } catch (readErr) {
-    throw new Error(`Unreadable local/virtual file ${fileName}: ${readErr && readErr.message ? readErr.message : 'cannot read bytes'}`);
+  let uploadBlob = file instanceof Blob ? file : null;
+  if (!uploadBlob) {
+    try {
+      const fileBuf = await file.arrayBuffer();
+      uploadBlob = new Blob([fileBuf], { type: file.type || 'application/octet-stream' });
+    } catch (readErr) {
+      throw new Error(`Unreadable local/virtual file ${fileName}: ${readErr && readErr.message ? readErr.message : 'cannot read bytes'}`);
+    }
   }
 
   const metadata = {
@@ -414,7 +417,7 @@ export async function uploadFileToDrive(token, rootFolderId, relPath, file, fold
   while (true) {
     const form = new FormData();
     form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
-    form.append('file', new Blob([fileBuf], { type: file.type || 'application/octet-stream' }), fileName);
+    form.append('file', uploadBlob, fileName);
 
     let res;
     try {
