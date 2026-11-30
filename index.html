@@ -24069,7 +24069,7 @@
       }
 
       const NAS_IMG_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i;
-      const NAS_SKIP_DIR_RE = /^(_duplicates_review|@Recently-Snapshot|#snapshot|@Snapshot|\.snapshots|\.zfs|@eaDir|@Recycle|#recycle|@Transcode|\.@__thumb|\.@__thumb_tmp|\.@__qini|\.@upload_cache|\.@twonkymedia\.db|\.qpkg|\.system|\.streams|System Volume Information|\$RECYCLE\.BIN|\$Windows\.~BT|\$Windows\.~WS|Recovery|PerfLogs|MSOCache|Documents and Settings|Application Data|Local Settings|All Users|Default|Default User|My Documents|Cookies|NetHood|PrintHood|Recent|SendTo|Start Menu|Templates|Intel|AMD|NVIDIA|inetpub|\.Trash.*|\.Spotlight-V100|\.fseventsd|\.AppleDouble|__MACOSX|AppData|Windows|WinSxS|Program Files|Program Files \(x86\)|ProgramData|node_modules|\.git|\.venv|venv|__pycache__|\.npm|\.nuget|\.gradle|\.m2|\.cargo|\.rustup|\.vscode|\.cursor|\.gemini|\.cache|Cache|Code Cache|GPUCache|\.thumbnails|Thumbnails|\.picasaoriginals|Lightroom Previews\.lrdata|Smart Previews\.lrdata|WindowsImageBackup)$/i;
+      const NAS_SKIP_DIR_RE = /^(\..+|_duplicates_review|@Recently-Snapshot|#snapshot|@Snapshot|\.snapshots|\.zfs|@eaDir|@Recycle|#recycle|@Transcode|\.@__thumb|\.@__thumb_tmp|\.@__qini|\.@upload_cache|\.@twonkymedia\.db|\.qpkg|\.system|\.streams|System Volume Information|\$RECYCLE\.BIN|\$Windows\.~BT|\$Windows\.~WS|Recovery|PerfLogs|MSOCache|Documents and Settings|Application Data|Local Settings|All Users|Default|Default User|My Documents|Cookies|NetHood|PrintHood|Recent|SendTo|Start Menu|Templates|Contacts|Searches|Links|Favorites|Saved Games|3D Objects|Tracing|Intel|AMD|NVIDIA|inetpub|\.Trash.*|\.Spotlight-V100|\.fseventsd|\.AppleDouble|__MACOSX|Android|AndroidStudioProjects|AppData|Windows|WinSxS|Program Files|Program Files \(x86\)|ProgramData|Temp|Caches|scoop|chocolatey|miniconda3|anaconda3|node_modules|\.git|\.venv|venv|__pycache__|\.npm|\.nuget|\.gradle|\.m2|\.cargo|\.rustup|\.vscode|\.cursor|\.gemini|\.cache|Cache|Code Cache|GPUCache|\.thumbnails|Thumbnails|\.picasaoriginals|Lightroom Previews\.lrdata|Smart Previews\.lrdata|WindowsImageBackup)$/i;
       const NAS_TINY_ICON_BYTES = 15360;
       const MAX_DIR_SCAN_DEPTH = 16;
 
@@ -24438,16 +24438,18 @@
 
       function buildNasExcludeRegexForPs(excludeList) {
         const base = [
-          '_duplicates_review', '@Recently-Snapshot', '#snapshot', '@Snapshot', '\\.snapshots', '\\.zfs',
+          '\\..+', '_duplicates_review', '@Recently-Snapshot', '#snapshot', '@Snapshot', '\\.snapshots', '\\.zfs',
           '@eaDir', '@Recycle', '#recycle', '@Transcode', '\\.@__thumb', '\\.@__thumb_tmp', '\\.@__qini',
           '\\.@upload_cache', '\\.@twonkymedia\\.db', '\\.qpkg', '\\.system', '\\.streams',
           'System Volume Information', '\\$RECYCLE\\.BIN', '\\$Windows\\.~BT', '\\$Windows\\.~WS',
           'Recovery', 'PerfLogs', 'MSOCache', 'Documents and Settings', 'Application Data', 'Local Settings',
           'All Users', 'Default', 'Default User', 'My Documents', 'Cookies', 'NetHood', 'PrintHood',
-          'Recent', 'SendTo', 'Start Menu', 'Templates', 'Intel', 'AMD', 'NVIDIA', 'inetpub',
+          'Recent', 'SendTo', 'Start Menu', 'Templates', 'Contacts', 'Searches', 'Links', 'Favorites',
+          'Saved Games', '3D Objects', 'Tracing', 'Intel', 'AMD', 'NVIDIA', 'inetpub',
           '\\.Trash.*', '\\.Spotlight-V100', '\\.fseventsd', '\\.AppleDouble', '__MACOSX',
-          'AppData', 'Windows', 'WinSxS', 'Program Files', 'Program Files \\(x86\\)',
-          'ProgramData', 'node_modules', '\\.git', '\\.venv', 'venv', '__pycache__',
+          'Android', 'AndroidStudioProjects', 'AppData', 'Windows', 'WinSxS', 'Program Files', 'Program Files \\(x86\\)',
+          'ProgramData', 'Temp', 'Caches', 'scoop', 'chocolatey', 'miniconda3', 'anaconda3',
+          'node_modules', '\\.git', '\\.venv', 'venv', '__pycache__',
           '\\.npm', '\\.nuget', '\\.gradle', '\\.m2', '\\.cargo', '\\.rustup', '\\.vscode', '\\.cursor', '\\.gemini',
           '\\.cache', 'Cache', 'Code Cache', 'GPUCache', '\\.thumbnails', 'Thumbnails',
           '\\.picasaoriginals', 'Lightroom Previews\\.lrdata', 'Smart Previews\\.lrdata', 'WindowsImageBackup'
@@ -25690,6 +25692,7 @@
         const skippedSourceFolders = new Set();
         const expandedLocalRoots = new Set();
         const autoCheckedLocalRoots = new Set();
+        const autoSeenFolderGroups = new Set();
         const grantedLocalHandles = new Map();
         const grantedNasHandles = new Map();
         let accessStatusMessage = '';
@@ -25697,6 +25700,13 @@
 
         const USER_PROFILE_SUBDIR_RE = /^(appdata|pictures|documents|desktop|downloads|onedrive|videos|music|contacts|favorites|links|saved games)$/i;
         const DRIVE_OR_USER_ROOT_RE = /^([a-z]:|users|home)$/i;
+        const APP_SYSTEM_FOLDER_RE = /^(\..+|android|androidstudioprojects|appdata|application data|local settings|node_modules|program files|program files \(x86\)|programdata|windows|winsxs|temp|cache|caches|code cache|gpucache|thumbnails|scoop|chocolatey|miniconda3|anaconda3|venv|__pycache__|intel|amd|nvidia|inetpub|windowsimagebackup|system volume information|\$recycle\.bin|\$windows\.~bt|\$windows\.~ws|recovery|perflogs|msocache|cookies|nethood|printhood|recent|sendto|start menu|templates|contacts|searches|links|favorites|saved games|3d objects|tracing)$/i;
+
+        const isAppOrSystemFolder = (info) => {
+          if (!info) return false;
+          const segs = String(info.handleKey || info.pickName || '').split('/').filter(Boolean);
+          return segs.some((seg) => APP_SYSTEM_FOLDER_RE.test(seg) || (typeof NAS_SKIP_DIR_RE !== 'undefined' && NAS_SKIP_DIR_RE.test(seg)));
+        };
 
         const splitRecordDirParts = (rec) => {
           const raw = String((rec && (rec.webkitRelativePath || rec.path)) || '').replace(/\\/g, '/');
@@ -25784,6 +25794,19 @@
           };
         };
 
+        const autoSkipAppFolders = (items) => {
+          for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            if (!it || it.source !== 'local' || !it.rec) continue;
+            const info = getSourceFolderInfo('local', it.rec);
+            if (!info || autoSeenFolderGroups.has(info.groupKey)) continue;
+            autoSeenFolderGroups.add(info.groupKey);
+            if (isAppOrSystemFolder(info)) {
+              skippedSourceFolders.add(info.groupKey);
+            }
+          }
+        };
+
         const getCandidateHandleForGroup = (source, info) => {
           if (!info) return null;
           const pickLower = info.pickName.toLowerCase();
@@ -25813,6 +25836,7 @@
             skipScreenshots: Boolean(skipShotsChk.checked)
           });
           autoDetectExpandedLocalRoots(raw.uniqueItems);
+          autoSkipAppFolders(raw.uniqueItems);
           return raw;
         };
 
@@ -25913,7 +25937,8 @@
             const subCount = grp.source === 'local' && !expandedLocalRoots.has(grp.info.topRootLower)
               ? (childSubsByTopRoot.get(grp.info.topRootLower)?.size || 0)
               : 0;
-            rows.push({ ...grp, candidate, state, canSplit: subCount >= 2 });
+            const isAppSystem = grp.source === 'local' && isAppOrSystemFolder(grp.info);
+            rows.push({ ...grp, candidate, state, canSplit: subCount >= 2, isAppSystem });
           }
 
           if (mySeq !== accessRefreshSeq) return;
@@ -25928,6 +25953,10 @@
           const activeRows = rows.filter((r) => r.state !== 'skipped');
           const readyCount = activeRows.filter((r) => r.state === 'ready').length;
           const allReady = activeRows.length === 0 || readyCount === activeRows.length;
+          const unskippedAppRows = activeRows.filter((r) => r.isAppSystem);
+          const unreadyRows = activeRows.filter((r) => r.state !== 'ready');
+          const skippedAppRows = rows.filter((r) => r.state === 'skipped' && r.isAppSystem);
+          const skippedAppPhotos = skippedAppRows.reduce((sum, r) => sum + r.count, 0);
 
           accessBoxEl.hidden = false;
           accessBoxEl.style.display = 'flex';
@@ -25940,25 +25969,63 @@
               ? `🔑 Source Folder Access — All ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} ready`
               : `🔑 Source Folder Access — ${readyCount} of ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} ready`);
 
+          const quickButtonsHtml = [
+            unskippedAppRows.length > 0
+              ? `<button type="button" class="btn" id="btn-con-skip-app" style="padding:3px 9px;font-size:11.5px;">🧹 Skip App &amp; System (${unskippedAppRows.length})</button>`
+              : '',
+            unreadyRows.length > 0
+              ? `<button type="button" class="btn" id="btn-con-skip-unready" style="padding:3px 9px;font-size:11.5px;">⏭ Skip Remaining Unready (${unreadyRows.length})</button>`
+              : ''
+          ].filter(Boolean).join('');
+
+          const autoSkipNoteHtml = skippedAppRows.length > 0
+            ? `<div style="font-size:11.5px;color:#166534;background:#dcfce7;border:1px solid #bbf7d0;border-radius:6px;padding:5px 8px;">🧹 Auto-skipped <strong>${skippedAppRows.length}</strong> app/system folder${skippedAppRows.length === 1 ? '' : 's'} (<strong>${skippedAppPhotos.toLocaleString()}</strong> program files like <code>.antigravity</code> / <code>Android</code> / <code>AppData</code>). Click <strong>↩ Include</strong> on any row below if you ever want it back.</div>`
+            : '';
+
           accessBoxEl.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong style="font-size:12.5px;color:${allReady ? '#166534' : '#92400e'};">${esc(headerText)}</strong>
+              ${quickButtonsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${quickButtonsHtml}</div>` : ''}
             </div>
             <div style="font-size:11.5px;color:#475569;line-height:1.4;">
               Photos can live in as many folders, drives, or NAS shares as you want. Chrome security requires 1 click per folder below to read the original files (or click <strong>Skip</strong> on any folder you don't want to include).
             </div>
+            ${autoSkipNoteHtml}
             ${accessStatusMessage ? `<div id="con-access-status" style="padding:6px 9px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:11.5px;">${esc(accessStatusMessage)}</div>` : ''}
             <div id="con-access-list" style="max-height:210px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px;"></div>
           `;
+
+          const skipAppQuickBtn = accessBoxEl.querySelector('#btn-con-skip-app');
+          if (skipAppQuickBtn) {
+            skipAppQuickBtn.onclick = async () => {
+              for (const r of unskippedAppRows) skippedSourceFolders.add(r.info.groupKey);
+              accessStatusMessage = '';
+              refreshPlanBanner();
+              await refreshSourceAccessChecklist();
+            };
+          }
+          const skipUnreadyQuickBtn = accessBoxEl.querySelector('#btn-con-skip-unready');
+          if (skipUnreadyQuickBtn) {
+            skipUnreadyQuickBtn.onclick = async () => {
+              for (const r of unreadyRows) skippedSourceFolders.add(r.info.groupKey);
+              accessStatusMessage = '';
+              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+              refreshPlanBanner();
+              await refreshSourceAccessChecklist();
+            };
+          }
 
           const listEl = accessBoxEl.querySelector('#con-access-list');
           for (const row of rows) {
             const rowEl = document.createElement('div');
             rowEl.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;background:${row.state === 'skipped' ? '#f1f5f9' : '#ffffff'};border:1px solid ${row.state === 'ready' ? '#86efac' : '#cbd5e1'};`;
             const icon = row.source === 'nas' ? '🖥️' : '📁';
+            const appPillHtml = row.isAppSystem
+              ? '<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:#e2e8f0;color:#475569;font-weight:600;">App/System</span>'
+              : '';
             const leftEl = document.createElement('div');
-            leftEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex:1;min-width:180px;font-size:12px;';
-            leftEl.innerHTML = `<span>${icon}</span><strong style="${row.state === 'skipped' ? 'color:#64748b;text-decoration:line-through;' : 'color:#0f172a;'}">${esc(row.info.displayPath)}</strong><span class="muted" style="font-size:11px;">(${row.count.toLocaleString()} photo${row.count === 1 ? '' : 's'})</span>`;
+            leftEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex:1;min-width:180px;font-size:12px;flex-wrap:wrap;';
+            leftEl.innerHTML = `<span>${icon}</span><strong style="${row.state === 'skipped' ? 'color:#64748b;text-decoration:line-through;' : 'color:#0f172a;'}">${esc(row.info.displayPath)}</strong><span class="muted" style="font-size:11px;">(${row.count.toLocaleString()} photo${row.count === 1 ? '' : 's'})</span>${appPillHtml}`;
 
             const actEl = document.createElement('div');
             actEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
