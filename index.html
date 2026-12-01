@@ -25550,6 +25550,7 @@
         let running = false;
         let paused = false;
         let stopRequested = false;
+        let activeStopCtrl = null;
         const reportRows = [];
 
         const fmtBytes = (b) => {
@@ -25688,6 +25689,7 @@
           if (running) {
             if (!window.confirm('Stop the active photo consolidation transfer? (Already copied files are safely saved and can be resumed later.)')) return;
             stopRequested = true;
+            if (activeStopCtrl) { try { activeStopCtrl.abort(); } catch (_) {} }
           }
           if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
         };
@@ -26273,6 +26275,7 @@
         stopBtn.onclick = () => {
           stopRequested = true;
           paused = false;
+          if (activeStopCtrl) { try { activeStopCtrl.abort(); } catch (_) {} }
           if (progAlert) {
             progAlert.hidden = true;
             progAlert.innerHTML = '';
@@ -26589,6 +26592,7 @@
           running = true;
           paused = false;
           stopRequested = false;
+          activeStopCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
           reportRows.length = 0;
           startBtn.disabled = true;
           pauseBtn.hidden = false;
@@ -26611,13 +26615,21 @@
           const nasDirCache = new Map();
           const nasDirPromiseCache = new Map();
           const nasFilesCache = new Map();
+          const nasProbePromiseCache = new Map();
           const gdFolderCache = new Map();
           const gdFolderPromiseCache = new Map();
           const gdFilesCache = new Map();
           const gdFilesPromiseCache = new Map();
 
           const withTimeout = (promise, ms, label = 'Operation') => {
+            const sig = activeStopCtrl ? activeStopCtrl.signal : null;
+            if (stopRequested || (sig && sig.aborted)) {
+              const stopErr = new Error('Transfer stopped');
+              stopErr.isStopped = true;
+              return Promise.reject(stopErr);
+            }
             let timer = null;
+            let onAbort = null;
             return Promise.race([
               promise,
               new Promise((_, reject) => {
@@ -26626,48 +26638,136 @@
                   err.isTimeout = true;
                   reject(err);
                 }, ms);
+                if (sig) {
+                  onAbort = () => {
+                    const stopErr = new Error('Transfer stopped');
+                    stopErr.isStopped = true;
+                    reject(stopErr);
+                  };
+                  sig.addEventListener('abort', onAbort, { once: true });
+                }
               })
             ]).finally(() => {
               if (timer) clearTimeout(timer);
+              if (sig && onAbort) sig.removeEventListener('abort', onAbort);
             });
           };
 
           const isRetryableDiskErr = (err) => Boolean(
-            (err && (err.isTimeout || err.name === 'InvalidStateError' || err.name === 'NotReadableError' || err.name === 'AbortError'))
-            || /state cached|could not be read|timed out/i.test(String((err && err.message) || err || ''))
+            err && !err.isStopped && (
+              err.isTimeout
+              || err.name === 'InvalidStateError'
+              || err.name === 'NotReadableError'
+              || err.name === 'AbortError'
+              || /state cached|could not be read|timed out/i.test(String(err.message || ''))
+            )
           );
+
+          const getNasDirAtPrefix = async (parts) => {
+            if (!parts || parts.length === 0) return destDirHandle;
+            let cur = destDirHandle;
+            let prefix = '';
+            for (let k = 0; k < parts.length; k++) {
+              const seg = parts[k];
+              prefix = prefix ? `${prefix}/${seg}` : seg;
+              const pKey = prefix;
+              if (nasDirCache.has(pKey)) {
+                cur = nasDirCache.get(pKey);
+                continue;
+              }
+              let p = nasDirPromiseCache.get(pKey);
+              if (!p) {
+                const parent = cur;
+                p = withTimeout(
+                  parent.getDirectoryHandle(seg, { create: true }),
+                  45000,
+                  `Opening NAS destination folder "${pKey}"`
+                ).then((dirH) => {
+                  nasDirCache.set(pKey, dirH);
+                  return dirH;
+                }).catch((err) => {
+                  nasDirPromiseCache.delete(pKey);
+                  throw err;
+                });
+                nasDirPromiseCache.set(pKey, p);
+              }
+              cur = await p;
+            }
+            return cur;
+          };
 
           const getNasDirAndFiles = async (dirParts) => {
             const pathKey = dirParts.join('/');
-            if (nasDirCache.has(pathKey)) {
-              return { dirHandle: nasDirCache.get(pathKey), filesMap: nasFilesCache.get(pathKey) };
+            let dirHandle = pathKey ? nasDirCache.get(pathKey) : destDirHandle;
+            if (!dirHandle) {
+              dirHandle = await getNasDirAtPrefix(dirParts);
             }
-            if (nasDirPromiseCache.has(pathKey)) {
-              return await nasDirPromiseCache.get(pathKey);
+            let filesMap = nasFilesCache.get(pathKey);
+            if (!filesMap) {
+              filesMap = new Map();
+              nasFilesCache.set(pathKey, filesMap);
             }
-            const promise = withTimeout((async () => {
-              let cur = destDirHandle;
-              for (let k = 0; k < dirParts.length; k++) {
-                cur = await cur.getDirectoryHandle(dirParts[k], { create: true });
+            return { dirHandle, filesMap };
+          };
+
+          const probeNasFile = async (dirHandle, pathKey, filesMap, candidateName, needSize = false) => {
+            const nameKey = candidateName.toLowerCase();
+            if (filesMap.has(nameKey)) {
+              const hit = filesMap.get(nameKey);
+              if (hit && !hit.pending && needSize && hit.size < 0 && hit.handle) {
+                if (!hit._sizePromise) {
+                  hit._sizePromise = withTimeout(
+                    hit.handle.getFile(),
+                    30000,
+                    `Checking "${hit.name}" size`
+                  )
+                    .then((f) => { hit.size = f.size || 0; })
+                    .catch(() => { hit.size = 0; });
+                }
+                await hit._sizePromise;
               }
-              const filesMap = new Map();
-              try {
-                for await (const [name, handle] of cur.entries()) {
-                  if (handle.kind === 'file') {
-                    filesMap.set(name.toLowerCase(), { name, handle, size: -1 });
+              return hit;
+            }
+            const probeKey = `${pathKey}/${nameKey}`;
+            let probePromise = nasProbePromiseCache.get(probeKey);
+            if (!probePromise) {
+              probePromise = (async () => {
+                let fileHandle;
+                try {
+                  fileHandle = await withTimeout(
+                    dirHandle.getFileHandle(candidateName, { create: false }),
+                    30000,
+                    `Checking "${candidateName}" on NAS`
+                  );
+                } catch (err) {
+                  if (err && err.name === 'NotFoundError') return null;
+                  throw err;
+                }
+                let sz = -1;
+                if (needSize) {
+                  try {
+                    const f = await withTimeout(
+                      fileHandle.getFile(),
+                      30000,
+                      `Reading "${candidateName}" size`
+                    );
+                    sz = f.size || 0;
+                  } catch (_) {
+                    sz = 0;
                   }
                 }
-              } catch (_) {}
-              nasDirCache.set(pathKey, cur);
-              nasFilesCache.set(pathKey, filesMap);
-              return { dirHandle: cur, filesMap };
-            })(), 60000, `Opening NAS destination folder "${pathKey || destDirHandle.name || 'NAS'}"`);
-            nasDirPromiseCache.set(pathKey, promise);
+                const entryObj = { name: candidateName, handle: fileHandle, size: sz, pending: false };
+                if (!filesMap.has(nameKey)) {
+                  filesMap.set(nameKey, entryObj);
+                }
+                return filesMap.get(nameKey);
+              })();
+              nasProbePromiseCache.set(probeKey, probePromise);
+            }
             try {
-              return await promise;
-            } catch (err) {
-              nasDirPromiseCache.delete(pathKey);
-              throw err;
+              return await probePromise;
+            } finally {
+              nasProbePromiseCache.delete(probeKey);
             }
           };
 
@@ -26966,26 +27066,47 @@
               try {
                 if (useNasDest) {
                   nasCtx = await getNasDirAndFiles(destInfo.dirParts);
-                  const existingNas = nasCtx.filesMap.get(destInfo.fileName.toLowerCase());
-                  if (existingNas && !existingNas.pending && existingNas.size < 0 && entry.size > 0 && existingNas.handle) {
-                    if (!existingNas._sizePromise) {
-                      existingNas._sizePromise = withTimeout(
-                        existingNas.handle.getFile(),
-                        30000,
-                        `Checking "${existingNas.name}" size`
-                      )
-                        .then((f) => { existingNas.size = f.size || 0; })
-                        .catch(() => { existingNas.size = 0; });
-                    }
-                    await existingNas._sizePromise;
-                  }
+                  const pathKey = destInfo.dirParts.join('/');
+                  const needSize = entry.size > 0;
+                  let existingNas = await probeNasFile(nasCtx.dirHandle, pathKey, nasCtx.filesMap, destInfo.fileName, needSize);
+                  existingNas = nasCtx.filesMap.get(destInfo.fileName.toLowerCase()) || existingNas;
                   if (existingNas && !existingNas.pending && (entry.size === 0 || existingNas.size === entry.size)) {
                     nasNeedsWrite = false;
-                  } else {
+                  } else if (!existingNas) {
                     nasNeedsWrite = true;
-                    if (existingNas) nasTargetName = resolveUniqueTargetName(nasCtx.filesMap, destInfo.fileName);
+                    nasTargetName = destInfo.fileName;
                     nasReservedKey = nasTargetName.toLowerCase();
                     nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: entry.size || 0, pending: true });
+                  } else {
+                    const dot = destInfo.fileName.lastIndexOf('.');
+                    const base = dot > 0 ? destInfo.fileName.slice(0, dot) : destInfo.fileName;
+                    const ext = dot > 0 ? destInfo.fileName.slice(dot) : '';
+                    let resolved = false;
+                    for (let n = 2; n <= 99; n++) {
+                      const cand = `${base}_${n}${ext}`;
+                      const candKey = cand.toLowerCase();
+                      let candHit = await probeNasFile(nasCtx.dirHandle, pathKey, nasCtx.filesMap, cand, needSize);
+                      candHit = nasCtx.filesMap.get(candKey) || candHit;
+                      if (candHit && !candHit.pending && (entry.size === 0 || candHit.size === entry.size)) {
+                        nasNeedsWrite = false;
+                        resolved = true;
+                        break;
+                      }
+                      if (!candHit && !nasCtx.filesMap.has(candKey)) {
+                        nasNeedsWrite = true;
+                        nasTargetName = cand;
+                        nasReservedKey = candKey;
+                        nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: entry.size || 0, pending: true });
+                        resolved = true;
+                        break;
+                      }
+                    }
+                    if (!resolved) {
+                      nasNeedsWrite = true;
+                      nasTargetName = `${base}_${Date.now()}${ext}`;
+                      nasReservedKey = nasTargetName.toLowerCase();
+                      nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: entry.size || 0, pending: true });
+                    }
                   }
                 }
 
@@ -27050,11 +27171,12 @@
                         await writeOnce(nasCtx);
                       } catch (nasWriteErr) {
                         if (!isRetryableDiskErr(nasWriteErr)) throw nasWriteErr;
-                        const oldPending = nasCtx.filesMap && nasReservedKey ? nasCtx.filesMap.get(nasReservedKey) : null;
-                        if (oldPending && oldPending.pending) nasCtx.filesMap.delete(nasReservedKey);
                         nasDirCache.delete(pathKey);
                         nasDirPromiseCache.delete(pathKey);
-                        nasFilesCache.delete(pathKey);
+                        if (destInfo.dirParts.length > 0) {
+                          nasDirCache.delete(destInfo.dirParts[0]);
+                          nasDirPromiseCache.delete(destInfo.dirParts[0]);
+                        }
                         await new Promise((r) => setTimeout(r, 250));
                         nasCtx = await getNasDirAndFiles(destInfo.dirParts);
                         await writeOnce(nasCtx);
@@ -27127,6 +27249,7 @@
                   const curGd = gdFilesMap.get(gdReservedKey);
                   if (curGd && curGd.pending) gdFilesMap.delete(gdReservedKey);
                 }
+                if (stopRequested || (itemErr && itemErr.isStopped)) break;
                 const rawErrMsg = itemErr && itemErr.message ? itemErr.message : String(itemErr);
                 const isNotFound = Boolean((itemErr && itemErr.name === 'NotFoundError') || /NotFoundError|could not be found|A requested file or directory could not be found/i.test(rawErrMsg));
 
@@ -27232,6 +27355,7 @@
           } finally {
             running = false;
             transferDone = true;
+            activeStopCtrl = null;
             document.removeEventListener('visibilitychange', onVisChange);
             if (wakeLockSentinel) {
               try { await wakeLockSentinel.release(); } catch (_) {}
