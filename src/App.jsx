@@ -368,6 +368,14 @@ export default function App() {
       console.warn('Folder selection cancelled or failed:', err);
       setIsScanning(false);
       setScanProgress('');
+      if (err && err.name === 'AbortError') return;
+      if (err && err.name === 'InvalidStateError') {
+        alert('A folder picker dialog is already open. Please close it (or reload the page) and try again.');
+      } else if (err && err.name === 'SecurityError') {
+        alert('Browser blocked access to that root/system folder. Please pick a subfolder containing your photos.');
+      } else {
+        alert(err?.message || 'Could not open folder picker. Make sure you are using Chrome or Edge on localhost/HTTPS.');
+      }
     }
   };
 

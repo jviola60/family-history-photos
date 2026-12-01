@@ -336,25 +336,84 @@ export async function requestGoogleToken(clientId, scope, opts = {}) {
   });
 }
 
-async function fetchDriveWithRetry(url, token, attempt = 0) {
+function makeCloudAbortError(msg = 'Aborted') {
+  const err = new Error(msg);
+  err.name = 'AbortError';
+  return err;
+}
+
+function sleepCloudAbortable(ms, signal) {
+  if (!signal) return new Promise((r) => setTimeout(r, ms));
+  if (signal.aborted) return Promise.reject(makeCloudAbortError());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeCloudAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function parseCloudRetryAfterMs(res, attempt, baseMs = 800) {
+  const hdr = res?.headers?.get?.('Retry-After');
+  if (hdr) {
+    const sec = Number(hdr);
+    if (Number.isFinite(sec) && sec > 0) return Math.min(30000, sec * 1000);
+    const dt = Date.parse(hdr);
+    if (Number.isFinite(dt) && dt > Date.now()) return Math.min(30000, dt - Date.now());
+  }
+  return Math.min(12000, baseMs * Math.pow(2, attempt)) + Math.floor(Math.random() * 400);
+}
+
+async function fetchCloudWithTimeout(url, options = {}, timeoutMs = 45000, externalSignal = null) {
+  if (externalSignal?.aborted) throw makeCloudAbortError();
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : null;
+  const onExtAbort = () => ctrl?.abort();
+  if (externalSignal && ctrl) {
+    externalSignal.addEventListener('abort', onExtAbort, { once: true });
+  }
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), Math.max(1000, timeoutMs)) : null;
+  try {
+    return await fetch(url, ctrl ? { ...options, signal: ctrl.signal } : options);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (externalSignal && ctrl) externalSignal.removeEventListener('abort', onExtAbort);
+  }
+}
+
+async function isDriveRateLimit403Cloud(res) {
+  if (!res || res.status !== 403) return false;
+  try {
+    const text = await res.clone().text();
+    return /rateLimitExceeded|userRateLimitExceeded|sharingRateLimitExceeded/i.test(text);
+  } catch {
+    return false;
+  }
+}
+
+async function fetchDriveWithRetry(url, token, attempt = 0, externalSignal = null) {
+  if (externalSignal?.aborted) throw makeCloudAbortError();
   let res;
   try {
-    res = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` },
-      ...(ctrl ? { signal: ctrl.signal } : {})
-    });
+    res = await fetchCloudWithTimeout(
+      url,
+      { headers: { Authorization: `Bearer ${token}` } },
+      90000,
+      externalSignal
+    );
   } catch (netErr) {
-    if (timer) clearTimeout(timer);
+    if (externalSignal?.aborted) throw netErr;
     if (attempt < 3) {
       const waitMs = [800, 1800, 3500][attempt] || 2000;
-      await new Promise((r) => setTimeout(r, waitMs));
-      return fetchDriveWithRetry(url, token, attempt + 1);
+      await sleepCloudAbortable(waitMs, externalSignal);
+      return fetchDriveWithRetry(url, token, attempt + 1, externalSignal);
     }
     throw netErr;
   }
-  if (timer) clearTimeout(timer);
   if (res.status === 401) {
     clearCachedGoogleToken('https://www.googleapis.com/auth/drive.readonly');
     clearCachedGoogleToken('https://www.googleapis.com/auth/drive');
@@ -362,22 +421,29 @@ async function fetchDriveWithRetry(url, token, attempt = 0) {
     err.status = 401;
     throw err;
   }
-  if ((res.status === 429 || res.status >= 500) && attempt < 3) {
-    const waitMs = [800, 1800, 3500][attempt] || 2000;
-    await new Promise((r) => setTimeout(r, waitMs));
-    return fetchDriveWithRetry(url, token, attempt + 1);
+  const retry403 = res.status === 403 ? await isDriveRateLimit403Cloud(res) : false;
+  if ((res.status === 429 || retry403 || res.status >= 500) && attempt < 3) {
+    const waitMs = parseCloudRetryAfterMs(res, attempt, 800);
+    await sleepCloudAbortable(waitMs, externalSignal);
+    return fetchDriveWithRetry(url, token, attempt + 1, externalSignal);
   }
   return res;
 }
 
-export async function downloadGoogleDriveFile(token, fileRec) {
+export async function downloadGoogleDriveFile(token, fileRec, signal = null) {
   const fileId = fileRec?.cloudId || fileRec?.id;
   if (!fileId) throw new Error('Missing Google Drive file ID.');
   const dl = await fetchDriveWithRetry(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-    token
+    token,
+    0,
+    signal
   );
-  if (!dl.ok) throw new Error(`Failed to download ${fileRec?.name || fileId} (${dl.status})`);
+  if (!dl.ok) {
+    const err = new Error(`Failed to download ${fileRec?.name || fileId} (${dl.status})`);
+    err.status = dl.status;
+    throw err;
+  }
   const blob = await dl.blob();
   const modMs = fileRec?.lastModified || Date.now();
   const file = new File([blob], fileRec?.name || `drive_${fileId}.jpg`, {
@@ -1251,22 +1317,55 @@ export async function scanOneDriveFolder(token, itemId = 'root', folderName = 'O
   return results;
 }
 
-export async function deleteOneDriveFile(token, itemId) {
+async function fetchOneDriveWithRetry(url, options = {}, timeoutMs = 45000, signal = null, retries = 3) {
+  let attempt = 0;
+  while (true) {
+    if (signal?.aborted) throw makeCloudAbortError();
+    let res;
+    try {
+      res = await fetchCloudWithTimeout(url, options, timeoutMs, signal);
+    } catch (netErr) {
+      if (signal?.aborted || attempt >= retries) throw netErr;
+      const waitMs = Math.min(10000, 700 * Math.pow(2, attempt)) + Math.floor(Math.random() * 350);
+      await sleepCloudAbortable(waitMs, signal);
+      attempt++;
+      continue;
+    }
+    if (res.status === 401) {
+      clearCachedOneDriveToken();
+      const err = new Error('OneDrive session expired — please reconnect Personal OneDrive.');
+      err.status = 401;
+      throw err;
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+      const waitMs = parseCloudRetryAfterMs(res, attempt, 700);
+      await sleepCloudAbortable(waitMs, signal);
+      attempt++;
+      continue;
+    }
+    return res;
+  }
+}
+
+export async function deleteOneDriveFile(token, itemId, signal = null) {
   const cleanId = String(itemId || '').trim();
   if (!cleanId) throw new Error('Missing OneDrive file ID.');
-  const res = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(cleanId)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` }
-  });
+  const res = await fetchOneDriveWithRetry(
+    `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(cleanId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` }
+    },
+    45000,
+    signal
+  );
   if (res.status === 204 || res.ok) {
     return { mode: 'trashed' };
   }
-  if (res.status === 401) {
-    clearCachedOneDriveToken();
-    throw new Error('OneDrive session expired — please reconnect Personal OneDrive.');
-  }
   const errText = await res.text().catch(() => '');
-  throw new Error(`Could not delete OneDrive file (${res.status}): ${errText || res.statusText}`);
+  const err = new Error(`Could not delete OneDrive file (${res.status}): ${errText || res.statusText}`);
+  err.status = res.status;
+  throw err;
 }
 
 export async function fetchOneDriveThumbnailLinks(token, itemIds, options = {}) {
@@ -1325,30 +1424,21 @@ export async function fetchOneDriveThumbnailLinks(token, itemIds, options = {}) 
   return resultMap;
 }
 
-export async function downloadOneDriveFile(token, fileRec) {
+export async function downloadOneDriveFile(token, fileRec, signal = null) {
   const itemId = String(fileRec?.cloudId || fileRec?.id || '').trim();
   if (!itemId) throw new Error('Missing OneDrive file ID.');
 
   const metaUrl = `https://graph.microsoft.com/v1.0/me/drive/items/${encodeURIComponent(itemId)}?$select=@microsoft.graph.downloadUrl`;
-  let metaRes = await fetch(metaUrl, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  if (metaRes.status === 429 || metaRes.status >= 500) {
-    const retryHeader = Number(metaRes.headers.get('Retry-After'));
-    const waitMs = Number.isFinite(retryHeader) && retryHeader > 0
-      ? Math.min(2000, retryHeader * 1000)
-      : 600;
-    await new Promise((r) => setTimeout(r, waitMs));
-    metaRes = await fetch(metaUrl, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-  }
-  if (metaRes.status === 401) {
-    clearCachedOneDriveToken();
-    throw new Error('OneDrive session expired — please reconnect Personal OneDrive.');
-  }
+  const metaRes = await fetchOneDriveWithRetry(
+    metaUrl,
+    { headers: { Authorization: `Bearer ${token}` } },
+    45000,
+    signal
+  );
   if (!metaRes.ok) {
-    throw new Error(`OneDrive download metadata failed (${metaRes.status}) for ${fileRec?.name || itemId}`);
+    const err = new Error(`OneDrive download metadata failed (${metaRes.status}) for ${fileRec?.name || itemId}`);
+    err.status = metaRes.status;
+    throw err;
   }
   const meta = await metaRes.json();
   const dlUrl = meta && meta['@microsoft.graph.downloadUrl'];
@@ -1356,15 +1446,26 @@ export async function downloadOneDriveFile(token, fileRec) {
     throw new Error(`No OneDrive download URL available for ${fileRec?.name || itemId}`);
   }
 
-  let dlRes = await fetch(dlUrl);
-  if ((dlRes.status === 429 || dlRes.status >= 500)) {
-    await new Promise((r) => setTimeout(r, 600));
-    dlRes = await fetch(dlUrl);
+  let attempt = 0;
+  let blob = null;
+  while (true) {
+    if (signal?.aborted) throw makeCloudAbortError();
+    try {
+      const dlRes = await fetchOneDriveWithRetry(dlUrl, {}, 90000, signal, 2);
+      if (!dlRes.ok) {
+        const err = new Error(`Failed to download ${fileRec?.name || itemId} from OneDrive (${dlRes.status})`);
+        err.status = dlRes.status;
+        throw err;
+      }
+      blob = await dlRes.blob();
+      break;
+    } catch (dlErr) {
+      if (signal?.aborted || dlErr?.status === 401 || attempt >= 2) throw dlErr;
+      const waitMs = Math.min(8000, 700 * Math.pow(2, attempt)) + Math.floor(Math.random() * 350);
+      await sleepCloudAbortable(waitMs, signal);
+      attempt++;
+    }
   }
-  if (!dlRes.ok) {
-    throw new Error(`Failed to download ${fileRec?.name || itemId} from OneDrive (${dlRes.status})`);
-  }
-  const blob = await dlRes.blob();
   const modMs = Number(fileRec?.lastModified) || Date.now();
   const file = new File([blob], fileRec?.name || 'onedrive_photo.jpg', {
     type: blob.type || fileRec?.type || 'image/jpeg',

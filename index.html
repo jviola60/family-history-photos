@@ -127,7 +127,7 @@
     .frame {
       display: grid;
       grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-      grid-template-rows: 48px minmax(0, 1fr);
+      grid-template-rows: minmax(48px, auto) minmax(0, 1fr);
       min-height: 100svh;
     }
 
@@ -220,7 +220,8 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 0 16px 0 4px;
+      min-height: 48px;
+      padding: 6px 16px 6px 4px;
       background: var(--ground);
     }
 
@@ -230,20 +231,22 @@
       justify-content: space-between;
       width: 100%;
       min-width: 0;
-      gap: 12px;
+      gap: 10px;
     }
 
     .top-left {
       display: flex;
       align-items: center;
       gap: 10px;
-      min-width: 0;
-      flex: 1;
+      min-width: 140px;
+      flex: 1 1 200px;
     }
 
     .top-search {
       position: relative;
       width: min(420px, 100%);
+      min-width: 140px;
+      flex: 1 1 180px;
     }
 
     .top-search svg {
@@ -257,6 +260,8 @@
 
     .top-search input {
       width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
       height: 32px;
       padding: 0 12px 0 32px;
       border: 1px solid var(--control);
@@ -1503,6 +1508,30 @@
       display: none !important;
     }
 
+    @media (max-width: 1260px) {
+      .topbar-main {
+        flex-wrap: wrap;
+        row-gap: 6px;
+        padding: 2px 0;
+      }
+
+      .top-left {
+        flex: 1 1 220px;
+      }
+
+      .top-right {
+        flex: 1 1 auto;
+        justify-content: flex-end;
+      }
+
+      #btn-top-folder {
+        max-width: 190px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+
     @media (max-width: 1160px) {
       .workspace,
       .lab-shell,
@@ -2045,7 +2074,15 @@
     .top-right {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      flex: 0 1 auto;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .top-right > * {
+      flex-shrink: 0;
     }
 
     .btn.fs-connected {
@@ -2464,6 +2501,7 @@
     .fs-auth-group {
       display: inline-flex;
       align-items: center;
+      flex-shrink: 0;
       border: 1px solid var(--border);
       border-radius: 6px;
       background: var(--surface);
@@ -4195,6 +4233,9 @@
       const NAS_INDEX_CHUNK_SIZE = 10000;
       const NAS_ROOT_DIR_HANDLE_KEY = 'nas_root_dir_handle_v1';
       const NAS_SHARE_HANDLES_KEY = 'nas_share_handles_v1';
+      const CONSOLIDATE_DEST_DIR_HANDLE_KEY = 'consolidate_dest_dir_handle_v1';
+      const CONSOLIDATE_CKPT_PREFIX = 'consolidate_ckpt_v1::';
+      const IDX_DUP_MASTER_OVERRIDES_KEY = 'fhp_idx_dup_master_overrides_v1';
       let _nasIndexRestoreStarted = false;
       let _nasRootDirHandle = null;
       let _nasShareHandles = new Map();
@@ -5458,8 +5499,12 @@
         if (p.isScreenshotManual === false) return false;
         if (p.isScreenshotManual === true || p.screenshot === true) return true;
 
+        const pathStr = String(p.webkitRelativePath || p.path || p.subfolder || '').toLowerCase();
+        if (/(^|[\\/])screenshots([\\/]|$)/i.test(pathStr)) {
+          return true;
+        }
         const name = `${p.file || ''} ${p.title || ''}`.toLowerCase();
-        if (/(?:screen[\s_.-]?(?:shot|cap|grab)|capture|snapshot|prtscr|screengrab|^image(_\d+)?\.png$)/i.test(name)) {
+        if (/(?:screen[\s_.-]?(?:shot|cap|grab)|prtscr|screengrab)/i.test(name)) {
           return true;
         }
 
@@ -5469,7 +5514,7 @@
           const shortSide = Math.min(p.width, p.height);
           const ratio = longSide / shortSide;
           const isPng = (p.file && /\.png$/i.test(p.file)) || (p.mimeType && /png/i.test(p.mimeType));
-          if (isPng && ratio >= 1.70 && (!p.cameraMake || p.cameraMake === 'Unknown' || p.cameraMake === '')) {
+          if (isPng && ratio >= 1.70 && shortSide >= 300 && shortSide <= 2200 && (!p.cameraMake || p.cameraMake === 'Unknown' || p.cameraMake === '')) {
             return true;
           }
         }
@@ -5478,10 +5523,13 @@
 
       function normalizeFileNameForDup(name) {
         if (!name) return '';
-        return name
+        return String(name)
           .toLowerCase()
           .replace(/\.[^.]+$/, '')
-          .replace(/[-_\s]*(copy\d*|\(\d+\)|_dup\d*)$/i, '')
+          .replace(/\s*-\s*copy(?:\s*\(\d{1,3}\))?$/i, '')
+          .replace(/\s*\(\s*copy(?:\s+\d{1,3})?\s*\)$/i, '')
+          .replace(/\s*\(\d{1,3}\)$/i, '')
+          .replace(/[_-](?:copy|thumb|thumbnail|dup)\d{0,3}$/i, '')
           .trim();
       }
 
@@ -5513,11 +5561,20 @@
               matchPct = 99;
               reason = `Identical file size (${pA.kb} KB) and dimensions (${pA.width}×${pA.height})`;
             }
-            // Same normalized filename (e.g. photo.jpg vs photo (1).jpg or photo-copy2.jpg)
+            // Same normalized filename (e.g. photo.jpg vs photo (1).jpg) WITH corroborating size/dimensions/date and no disagreement
             else if (normA && normA.length > 3 && normA === normB) {
-              isDup = true;
-              matchPct = 95;
-              reason = `Matching filename variant ("${pA.file}" vs "${pB.file}")`;
+              const bothHaveSize = pA.kb > 0 && pB.kb > 0;
+              const bothHaveDims = pA.width > 0 && pA.height > 0 && pB.width > 0 && pB.height > 0;
+              const sizeDisagrees = bothHaveSize && Math.abs(pA.kb - pB.kb) > 2;
+              const dimsDisagree = bothHaveDims && (Math.abs(pA.width - pB.width) > 2 || Math.abs(pA.height - pB.height) > 2);
+              const sizeMatches = bothHaveSize && Math.abs(pA.kb - pB.kb) <= 2;
+              const dimsMatch = bothHaveDims && Math.abs(pA.width - pB.width) <= 2 && Math.abs(pA.height - pB.height) <= 2;
+              const dateMatches = Boolean(pA.isoDate && pB.isoDate && pA.isoDate === pB.isoDate);
+              if (!sizeDisagrees && !dimsDisagree && (sizeMatches || dimsMatch || dateMatches)) {
+                isDup = true;
+                matchPct = 95;
+                reason = `Matching filename variant ("${pA.file}" vs "${pB.file}")`;
+              }
             }
             // Matching camera timestamp and title
             else if (pA.isoDate && pA.isoDate === pB.isoDate && pA.title && pA.title.toLowerCase() === pB.title.toLowerCase() && pA.title.length > 5) {
@@ -5576,6 +5633,22 @@
         } catch (_) {}
       }
 
+      function loadIdxDupMasterOverrides() {
+        try {
+          const raw = localStorage.getItem(IDX_DUP_MASTER_OVERRIDES_KEY);
+          const arr = raw ? JSON.parse(raw) : [];
+          return new Map(Array.isArray(arr) ? arr : []);
+        } catch (_) {
+          return new Map();
+        }
+      }
+
+      function saveIdxDupMasterOverrides() {
+        try {
+          localStorage.setItem(IDX_DUP_MASTER_OVERRIDES_KEY, JSON.stringify(Array.from(idxDupMasterOverrides.entries())));
+        } catch (_) {}
+      }
+
       let dupSourceTab = 'auto';
       let screenshotsSourceTab = 'auto';
       let lowresSourceTab = 'auto';
@@ -5589,7 +5662,7 @@
       let _idxDupObjectUrls = [];
       let selectedIdxDupKeys = new Set();
       const expandedIdxDupGroups = new Set();
-      let idxDupMasterOverrides = new Map();
+      let idxDupMasterOverrides = loadIdxDupMasterOverrides();
       let _idxDupOverrideVersion = 0;
       let _writableLocalRootHandle = null;
       let _cachedIndexedLibraryStats = { version: -1, ignoredSize: -1, overrideVersion: -1, data: null };
@@ -5657,9 +5730,12 @@
             if (seenRecKeys.has(recKey)) continue;
             seenRecKeys.add(recKey);
             const size = Number(r.size) || 0;
+            const width = Number(r.width) || 0;
+            const height = Number(r.height) || 0;
             const md5 = String(r.md5Checksum || '').trim().toLowerCase();
             const sha1 = String(r.sha1Hash || '').trim().toLowerCase();
             const qxor = String(r.quickXorHash || '').trim().toLowerCase();
+            const contentHash = String(r.contentHash || r.fastSig || '').trim().toLowerCase();
             const entry = {
               recKey,
               source: src,
@@ -5667,13 +5743,24 @@
               name: r.name,
               path: r.path || fallbackPath,
               size,
+              width,
+              height,
               lastModified: Number(r.lastModified) || 0,
               md5,
               sha1,
               qxor,
+              contentHash,
               normName: normalizeFileNameForDup(r.name)
             };
-            const isShot = isScreenshotPhoto({ file: r.name, title: r.name, mimeType: r.type });
+            const isShot = isScreenshotPhoto({
+              file: r.name,
+              title: r.name,
+              mimeType: r.type,
+              path: r.webkitRelativePath || r.path || '',
+              width,
+              height,
+              cameraMake: r.cameraMake || ''
+            });
             if (isShot) indexedScreenshots.push(entry);
             else if (size > 0 && size < 150 * 1024) indexedLowRes.push(entry);
             all.push(entry);
@@ -5688,33 +5775,64 @@
 
         const assigned = new Set();
         const duplicateGroups = [];
-        const copyMarkerRe = /(?:\(\d+\)|[-_\s]copy\d*|_dup\d*)\.[^.]+$/i;
+        const copyMarkerRe = /(?:\(\d{1,3}\)|\s*-\s*copy(?:\s*\(\d{1,3}\))?|\(\s*copy(?:\s+\d{1,3})?\s*\)|[_-](?:copy|thumb|thumbnail|dup)\d{0,3})\.[^.]+$/i;
         const copyPathRe = /(_duplicates_review|duplicates|backup|trash|old\s+copy)/i;
 
         const scoreMasterSort = (a, b) => {
+          const aPx = (a.width || 0) * (a.height || 0);
+          const bPx = (b.width || 0) * (b.height || 0);
+          if (bPx !== aPx) return bPx - aPx;
+          if (b.size !== a.size) return b.size - a.size;
           const aIsCopyName = copyMarkerRe.test(a.name) ? 1 : 0;
           const bIsCopyName = copyMarkerRe.test(b.name) ? 1 : 0;
           if (aIsCopyName !== bIsCopyName) return aIsCopyName - bIsCopyName;
           const aPenPath = copyPathRe.test(a.path) ? 1 : 0;
           const bPenPath = copyPathRe.test(b.path) ? 1 : 0;
           if (aPenPath !== bPenPath) return aPenPath - bPenPath;
-          if (b.size !== a.size) return b.size - a.size;
-          return a.path.length - b.path.length;
+          const aHasDate = a.lastModified > 0 ? 1 : 0;
+          const bHasDate = b.lastModified > 0 ? 1 : 0;
+          if (bHasDate !== aHasDate) return bHasDate - aHasDate;
+          const aDepth = String(a.path || '').split(/[\\/]/).filter(Boolean).length;
+          const bDepth = String(b.path || '').split(/[\\/]/).filter(Boolean).length;
+          if (bDepth !== aDepth) return bDepth - aDepth;
+          return (b.path || '').length - (a.path || '').length;
         };
 
-        const runBucketPass = (bucketMap, { confidence, reasonBuilder, validateBucket = null, requireConsistentHashes = false }) => {
-          bucketMap.forEach((bucket, key) => {
-            if (!bucket || bucket.length < 2) return;
+        const hasDimConflict = (bucket) => {
+          let refW = 0;
+          let refH = 0;
+          for (let i = 0; i < bucket.length; i++) {
+            const w = bucket[i].width || 0;
+            const h = bucket[i].height || 0;
+            if (w > 0 && h > 0) {
+              if (!refW) {
+                refW = w;
+                refH = h;
+              } else if (Math.abs(w - refW) > 2 || Math.abs(h - refH) > 2) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        const runBucketPass = (bucketMap, { confidence, reasonBuilder, validateBucket = null, requireConsistentHashes = false, verifyFn = null }) => {
+          bucketMap.forEach((rawBucket, key) => {
+            if (!rawBucket || rawBucket.length < 2) return;
+            const bucket = rawBucket.filter((x) => !assigned.has(x.recKey));
+            if (bucket.length < 2) return;
             if (requireConsistentHashes) {
               const md5Set = new Set();
               const sha1Set = new Set();
               const qxorSet = new Set();
+              const chSet = new Set();
               for (let i = 0; i < bucket.length; i++) {
                 if (bucket[i].md5) md5Set.add(bucket[i].md5);
                 if (bucket[i].sha1) sha1Set.add(bucket[i].sha1);
                 if (bucket[i].qxor) qxorSet.add(bucket[i].qxor);
+                if (bucket[i].contentHash) chSet.add(bucket[i].contentHash);
               }
-              if (md5Set.size > 1 || sha1Set.size > 1 || qxorSet.size > 1) return;
+              if (md5Set.size > 1 || sha1Set.size > 1 || qxorSet.size > 1 || chSet.size > 1) return;
             }
             if (validateBucket && !validateBucket(bucket)) return;
             if (ignoredIndexDupGroups.has(key)) {
@@ -5740,10 +5858,12 @@
             const scopeType = sources.length > 1 ? 'cross' : (sources[0] || 'local');
             const extraCopies = sorted.length - 1;
             const wastedBytes = extraCopies * (master.size || 0);
+            const verifiedDuplicate = verifyFn ? Boolean(verifyFn(sorted)) : true;
             duplicateGroups.push({
               key,
               confidence,
-              reason: reasonBuilder(master, sorted),
+              verifiedDuplicate,
+              reason: reasonBuilder(master, sorted, verifiedDuplicate),
               scopeType,
               sources,
               extraCopies,
@@ -5754,10 +5874,11 @@
           });
         };
 
-        // Pass 1: Exact file hash (Drive MD5, OneDrive SHA1 / QuickXor)
+        // Pass 1: Exact file hash (Drive MD5, OneDrive SHA1 / QuickXor, local contentHash/fastSig) — index all hashes independently
         const md5Map = new Map();
         const sha1Map = new Map();
         const qxorMap = new Map();
+        const contentHashMap = new Map();
         for (let i = 0; i < all.length; i++) {
           const item = all[i];
           if (item.size <= 0) continue;
@@ -5766,15 +5887,23 @@
             let arr = md5Map.get(k);
             if (!arr) { arr = []; md5Map.set(k, arr); }
             arr.push(item);
-          } else if (item.sha1) {
+          }
+          if (item.sha1) {
             const k = `sha1:${item.sha1}`;
             let arr = sha1Map.get(k);
             if (!arr) { arr = []; sha1Map.set(k, arr); }
             arr.push(item);
-          } else if (item.qxor) {
+          }
+          if (item.qxor) {
             const k = `qxor:${item.qxor}`;
             let arr = qxorMap.get(k);
             if (!arr) { arr = []; qxorMap.set(k, arr); }
+            arr.push(item);
+          }
+          if (item.contentHash) {
+            const k = `ch:${item.contentHash}`;
+            let arr = contentHashMap.get(k);
+            if (!arr) { arr = []; contentHashMap.set(k, arr); }
             arr.push(item);
           }
         }
@@ -5790,8 +5919,12 @@
           confidence: 100,
           reasonBuilder: () => '100% identical file content (exact OneDrive hash)'
         });
+        runBucketPass(contentHashMap, {
+          confidence: 100,
+          reasonBuilder: () => '100% identical file content (exact SHA-256 content hash)'
+        });
 
-        // Pass 2: Normalized filename + exact byte size across ALL sources (never group conflicting hashes)
+        // Pass 2: Normalized filename + exact byte size across ALL sources (reject dimension or hash mismatches)
         const nameSizeMap = new Map();
         for (let i = 0; i < all.length; i++) {
           const item = all[i];
@@ -5806,10 +5939,12 @@
         runBucketPass(nameSizeMap, {
           confidence: 99,
           requireConsistentHashes: true,
+          validateBucket: (bucket) => !hasDimConflict(bucket),
           reasonBuilder: (m) => `Same filename & exact byte size (${Math.max(1, Math.round(m.size / 1024)).toLocaleString()} KB)`
         });
 
-        // Pass 3: Exact byte size (>= 50 KB) + exact modified second across ALL sources (never group conflicting hashes)
+        // Pass 3: Exact byte size (>= 50 KB) + exact modified second across ALL sources
+        // Uncorroborated size+time matches are marked verifiedDuplicate: false and excluded from auto-skip in Consolidate.
         const sizeTimeMap = new Map();
         for (let i = 0; i < all.length; i++) {
           const item = all[i];
@@ -5824,7 +5959,35 @@
         runBucketPass(sizeTimeMap, {
           confidence: 97,
           requireConsistentHashes: true,
-          reasonBuilder: (m) => `Exact file size (${Math.max(1, Math.round(m.size / 1024)).toLocaleString()} KB) & timestamp`
+          validateBucket: (bucket) => !hasDimConflict(bucket),
+          verifyFn: (bucket) => {
+            const normSet = new Set();
+            let dimCount = 0;
+            const dimSet = new Set();
+            const hashCount = { md5: new Map(), sha1: new Map(), ch: new Map() };
+            for (let i = 0; i < bucket.length; i++) {
+              const it = bucket[i];
+              if (it.normName) {
+                if (normSet.has(it.normName)) return true;
+                normSet.add(it.normName);
+              }
+              if (it.width > 0 && it.height > 0) {
+                dimCount++;
+                dimSet.add(`${it.width}x${it.height}`);
+              }
+              if (it.md5) hashCount.md5.set(it.md5, (hashCount.md5.get(it.md5) || 0) + 1);
+              if (it.sha1) hashCount.sha1.set(it.sha1, (hashCount.sha1.get(it.sha1) || 0) + 1);
+              if (it.contentHash) hashCount.ch.set(it.contentHash, (hashCount.ch.get(it.contentHash) || 0) + 1);
+            }
+            if (dimCount >= 2 && dimSet.size === 1) return true;
+            for (const m of [hashCount.md5, hashCount.sha1, hashCount.ch]) {
+              for (const cnt of m.values()) { if (cnt >= 2) return true; }
+            }
+            return false;
+          },
+          reasonBuilder: (m, _, isVerified) => isVerified
+            ? `Exact file size (${Math.max(1, Math.round(m.size / 1024)).toLocaleString()} KB) & timestamp`
+            : `Needs Verification: matching size (${Math.max(1, Math.round(m.size / 1024)).toLocaleString()} KB) & timestamp only`
         });
 
         duplicateGroups.sort((a, b) => (b.wastedBytes || b.extraCopies * 100000) - (a.wastedBytes || a.extraCopies * 100000));
@@ -6157,17 +6320,22 @@
         });
       }
 
-      async function ensureOneDriveWriteToken() {
+      async function ensureOneDriveWriteToken(forcePrompt = false) {
         const hub = window.CloudImportHub;
         if (!hub || typeof hub.requestOneDriveToken !== 'function') {
           throw new Error('OneDrive module is still loading — please try again.');
+        }
+        if (!forcePrompt && typeof hub.getCachedOneDriveToken === 'function') {
+          const cached = hub.getCachedOneDriveToken(true);
+          if (cached) return cached;
         }
         const settings = hub.getCloudSettings ? hub.getCloudSettings() : {};
         const cid = (settings.microsoftClientId || '').trim();
         const tenant = settings.microsoftTenant || 'consumers';
         return await hub.requestOneDriveToken(cid, {
           tenant,
-          scope: 'Files.ReadWrite User.Read'
+          scope: 'Files.ReadWrite User.Read',
+          forcePrompt
         });
       }
 
@@ -8087,6 +8255,7 @@
                       if (gk && rk) {
                         selectedIdxDupKeys.delete(rk);
                         idxDupMasterOverrides.set(gk, rk);
+                        saveIdxDupMasterOverrides();
                         _idxDupOverrideVersion++;
                         notify('Updated master photo for this duplicate group.');
                         render();
@@ -19555,18 +19724,24 @@
         return /^(windows|users|program files|program files \(x86\)|programdata|recovery|perflogs|system volume information|\$recycle\.bin)$/i.test(clean);
       }
 
+      let _isDirectLocalPickerActive = false;
       async function runDirectLocalFolderScan(options = {}) {
         const shouldMerge = Boolean(options.merge);
         const onSuccess = typeof options.onSuccess === 'function' ? options.onSuccess : null;
         const onError = typeof options.onError === 'function' ? options.onError : null;
         const localImgRe = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i;
 
+        if (_isDirectLocalPickerActive) {
+          notify('A folder picker is already open — please finish or cancel it first.');
+          return false;
+        }
         if (typeof window.showDirectoryPicker !== 'function') {
           const fallbackErr = new Error('Direct folder picker requires desktop Chrome or Microsoft Edge — try Classic Folder Picker or Turbo Scan.');
           if (onError) onError(fallbackErr);
           return false;
         }
 
+        _isDirectLocalPickerActive = true;
         try {
           const rootHandle = await window.showDirectoryPicker({ mode: 'read' });
           const scannedRoot = rootHandle.name || 'Local_Photos';
@@ -19688,6 +19863,8 @@
           if (onError) onError(err);
           else openLocalFolderModal(err);
           return false;
+        } finally {
+          _isDirectLocalPickerActive = false;
         }
       }
 
@@ -19727,50 +19904,55 @@
 
           if (onSuccess) onSuccess();
           showImportProgress('Importing Photo Archive', `Scanning ${fileCount.toLocaleString()} files in folder...`, 10, `0 / ${fileCount.toLocaleString()}`);
-
-          const imgFiles = [];
-          const CHUNK_SIZE = 5000;
-          for (let i = 0; i < fileCount; i += CHUNK_SIZE) {
-            const end = Math.min(i + CHUNK_SIZE, fileCount);
-            for (let j = i; j < end; j++) {
-              const f = rawFiles[j];
-              if (!(localImgRe.test(f.name) || (f.type && f.type.startsWith('image/')))) continue;
-              const rel = String(f.webkitRelativePath || '');
-              const segs = rel.split(/[\\/]/).filter(Boolean);
-              let skipSeg = false;
-              if (typeof NAS_SKIP_DIR_RE !== 'undefined') {
-                for (let s = 0; s < segs.length - 1; s++) {
-                  if (NAS_SKIP_DIR_RE.test(segs[s])) { skipSeg = true; break; }
+          try {
+            const imgFiles = [];
+            const CHUNK_SIZE = 5000;
+            for (let i = 0; i < fileCount; i += CHUNK_SIZE) {
+              const end = Math.min(i + CHUNK_SIZE, fileCount);
+              for (let j = i; j < end; j++) {
+                const f = rawFiles[j];
+                if (!(localImgRe.test(f.name) || (f.type && f.type.startsWith('image/')))) continue;
+                const rel = String(f.webkitRelativePath || '');
+                const segs = rel.split(/[\\/]/).filter(Boolean);
+                let skipSeg = false;
+                if (typeof NAS_SKIP_DIR_RE !== 'undefined') {
+                  for (let s = 0; s < segs.length - 1; s++) {
+                    if (NAS_SKIP_DIR_RE.test(segs[s])) { skipSeg = true; break; }
+                  }
                 }
+                if (!skipSeg) imgFiles.push(f);
               }
-              if (!skipSeg) imgFiles.push(f);
+              const pct = Math.min(50, Math.round(10 + (end / fileCount) * 40));
+              updateImportProgress(`Scanning files (${imgFiles.length.toLocaleString()} photos found)...`, pct, `${end.toLocaleString()} / ${fileCount.toLocaleString()}`);
+              await yieldEventLoop();
             }
-            const pct = Math.min(50, Math.round(10 + (end / fileCount) * 40));
-            updateImportProgress(`Scanning files (${imgFiles.length.toLocaleString()} photos found)...`, pct, `${end.toLocaleString()} / ${fileCount.toLocaleString()}`);
-            await yieldEventLoop();
-          }
 
-          if (!imgFiles.length) {
+            if (!imgFiles.length) {
+              notify('No supported image files found in the selected folder.');
+              return;
+            }
+
+            const firstRel = imgFiles[0].webkitRelativePath || '';
+            const parts = firstRel.split('/').filter(Boolean);
+            const scannedRoot = parts.length > 1 ? parts[0] : 'Local_Photos';
+            const localRecords = imgFiles.map((f, idx) => ({
+              source: 'local',
+              id: `local:${idx}:${f.webkitRelativePath || f.name}`,
+              name: f.name,
+              path: f.webkitRelativePath || scannedRoot,
+              webkitRelativePath: f.webkitRelativePath || f.name,
+              size: f.size || 0,
+              lastModified: f.lastModified || Date.now(),
+              type: f.type || 'image/jpeg',
+              fileObj: f
+            }));
+            await finalizeLocalFolderScanRecords(localRecords, imgFiles, scannedRoot, { shouldMerge: mergeClassic });
+          } catch (scanErr) {
+            if (onError) onError(scanErr);
+            else notify(`Folder import failed: ${(scanErr && scanErr.message) || scanErr}`);
+          } finally {
             hideImportProgress();
-            notify('No supported image files found in the selected folder.');
-            return;
           }
-
-          const firstRel = imgFiles[0].webkitRelativePath || '';
-          const parts = firstRel.split('/').filter(Boolean);
-          const scannedRoot = parts.length > 1 ? parts[0] : 'Local_Photos';
-          const localRecords = imgFiles.map((f, idx) => ({
-            source: 'local',
-            id: `local:${idx}:${f.webkitRelativePath || f.name}`,
-            name: f.name,
-            path: f.webkitRelativePath || scannedRoot,
-            webkitRelativePath: f.webkitRelativePath || f.name,
-            size: f.size || 0,
-            lastModified: f.lastModified || Date.now(),
-            type: f.type || 'image/jpeg',
-            fileObj: f
-          }));
-          await finalizeLocalFolderScanRecords(localRecords, imgFiles, scannedRoot, { shouldMerge: mergeClassic });
         };
         input.click();
       }
@@ -22553,7 +22735,7 @@
         const closeCmp = () => { if (cmpOverlay.parentNode) cmpOverlay.parentNode.removeChild(cmpOverlay); };
         cmpOverlay.querySelector('#fs-cmp-close').onclick = closeCmp;
         cmpOverlay.querySelector('#fs-cmp-cancel').onclick = closeCmp;
-        cmpOverlay.onclick = (e) => { if (e.target === cmpOverlay) closeCmp(); };
+        attachSafeBackdropClose(cmpOverlay, closeCmp);
         const markDoneBtn = cmpOverlay.querySelector('#fs-cmp-mark-done');
         if (markDoneBtn) {
           markDoneBtn.onclick = () => {
@@ -23947,19 +24129,31 @@
         });
       }
 
-      async function ensureNasFolderHandle(mode = 'read', expectedRootName = '') {
+      async function ensureNasFolderHandle(mode = 'read', expectedRootName = '', options = {}) {
         if (typeof window.showDirectoryPicker !== 'function') {
           throw new Error('Direct NAS / network folder access requires Chrome or Microsoft Edge on desktop.');
         }
-        if (_nasRootDirHandle) {
-          try {
-            let perm = await _nasRootDirHandle.queryPermission({ mode });
-            if (perm !== 'granted') {
-              perm = await _nasRootDirHandle.requestPermission({ mode });
+        const forcePick = Boolean(options && options.forcePick);
+        const expectedLower = String(expectedRootName || '').trim().toLowerCase();
+        if (!forcePick) {
+          const shareCand = expectedLower ? _nasShareHandles.get(expectedLower) : null;
+          const rootCand = (!expectedLower || (_nasRootDirHandle && String(_nasRootDirHandle.name || '').trim().toLowerCase() === expectedLower))
+            ? _nasRootDirHandle
+            : null;
+          const candidate = shareCand || rootCand;
+          if (candidate) {
+            try {
+              let perm = await candidate.queryPermission({ mode });
+              if (perm !== 'granted') {
+                perm = await candidate.requestPermission({ mode });
+              }
+              if (perm === 'granted') return candidate;
+            } catch (_) {
+              if (expectedLower && _nasShareHandles.get(expectedLower) === candidate) {
+                _nasShareHandles.delete(expectedLower);
+              }
+              if (_nasRootDirHandle === candidate) _nasRootDirHandle = null;
             }
-            if (perm === 'granted') return _nasRootDirHandle;
-          } catch (_) {
-            _nasRootDirHandle = null;
           }
         }
         const handle = await window.showDirectoryPicker({ mode });
@@ -23975,7 +24169,7 @@
           throw new Error(`Folder permission was denied for ${expectedRootName || 'NAS folder'}.`);
         }
         _nasRootDirHandle = handle;
-        await saveNasRootHandleToDb(handle);
+        await saveNasRootHandleToDb(handle, expectedRootName);
         return handle;
       }
 
@@ -25327,7 +25521,13 @@
           let cleaned = false;
           let noBlurTimer = null;
 
-          const onBlur = () => { didBlur = true; };
+          const onBlur = () => {
+            didBlur = true;
+            if (noBlurTimer) {
+              clearTimeout(noBlurTimer);
+              noBlurTimer = null;
+            }
+          };
           const onFocus = () => {
             if (!didBlur || cleaned) return;
             window.removeEventListener('focus', onFocus);
@@ -25350,15 +25550,11 @@
           window.addEventListener('focus', onFocus);
 
           noBlurTimer = setTimeout(() => {
-            if (!didBlur && _nasScanState.active && _nasScanState.phase === 'classic-picking') {
-              cleanupClassic();
-              _nasScanState.active = false;
-              _nasScanState.phase = '';
-              _nasScanState.lastError = 'Browser did not open the folder picker because a previous folder picker or NAS folder read is still active in the background.';
-              _nasScanState.lastErrorIsPickerBusy = true;
+            if (!didBlur && !cleaned && _nasScanState.active && _nasScanState.phase === 'classic-picking') {
+              _nasScanState.lastMessage = 'Waiting for File Explorer folder dialog to open... (if a hidden picker is open, close it or reload this tab).';
               notifyNasScanListeners();
             }
-          }, 1200);
+          }, 5000);
 
           inp.oncancel = () => {
             cleanupClassic();
@@ -25451,14 +25647,24 @@
         const srcFilter = options.sources || { gdrive: true, onedrive: true, local: true, nas: true, gphotos: true };
         const skipDuplicates = options.skipDuplicates !== false;
         const skipScreenshots = Boolean(options.skipScreenshots);
+        const excludeItemFn = typeof options.excludeItemFn === 'function' ? options.excludeItemFn : null;
 
         const dupCopyKeys = new Set();
         const groups = Array.isArray(idxStats.duplicateGroups) ? idxStats.duplicateGroups : [];
         for (let i = 0; i < groups.length; i++) {
           const g = groups[i];
-          if (!g || !Array.isArray(g.items)) continue;
-          for (let j = 1; j < g.items.length; j++) {
-            if (g.items[j] && g.items[j].recKey) dupCopyKeys.add(g.items[j].recKey);
+          if (!g || !Array.isArray(g.items) || g.verifiedDuplicate === false) continue;
+          const activeItems = [];
+          for (let j = 0; j < g.items.length; j++) {
+            const it = g.items[j];
+            if (!it || !it.recKey) continue;
+            if (!srcFilter[it.source]) continue;
+            if (excludeItemFn && excludeItemFn(it)) continue;
+            activeItems.push(it);
+          }
+          // Promote the highest-ranked active member to Master; only remaining active members are skipped as copies
+          for (let j = 1; j < activeItems.length; j++) {
+            dupCopyKeys.add(activeItems[j].recKey);
           }
         }
         const screenshotKeys = new Set();
@@ -25482,6 +25688,7 @@
         let totalScanned = 0;
         let duplicateCopiesSkipped = 0;
         let screenshotsSkipped = 0;
+        let folderSkippedCount = 0;
         let totalBytes = 0;
         const seenKeys = new Set();
 
@@ -25497,18 +25704,8 @@
             if (seenKeys.has(recKey)) continue;
             seenKeys.add(recKey);
             totalScanned++;
-            if (skipDuplicates && dupCopyKeys.has(recKey)) {
-              duplicateCopiesSkipped++;
-              continue;
-            }
-            if (skipScreenshots && screenshotKeys.has(recKey)) {
-              screenshotsSkipped++;
-              continue;
-            }
             const size = Number(r.size) || 0;
-            totalBytes += size;
-            bySource[src] = (bySource[src] || 0) + 1;
-            uniqueItems.push({
+            const candidateEntry = {
               recKey,
               source: src,
               rec: { ...r, source: src },
@@ -25517,7 +25714,22 @@
               size,
               lastModified: Number(r.lastModified) || 0,
               md5: String(r.md5Checksum || '').trim().toLowerCase()
-            });
+            };
+            if (excludeItemFn && excludeItemFn(candidateEntry)) {
+              folderSkippedCount++;
+              continue;
+            }
+            if (skipDuplicates && dupCopyKeys.has(recKey)) {
+              duplicateCopiesSkipped++;
+              continue;
+            }
+            if (skipScreenshots && screenshotKeys.has(recKey)) {
+              screenshotsSkipped++;
+              continue;
+            }
+            totalBytes += size;
+            bySource[src] = (bySource[src] || 0) + 1;
+            uniqueItems.push(candidateEntry);
           }
         };
 
@@ -25532,6 +25744,7 @@
           totalScanned,
           duplicateCopiesSkipped,
           screenshotsSkipped,
+          folderSkippedCount,
           totalBytes,
           bySource
         };
@@ -25547,11 +25760,30 @@
         ].filter((s) => s.count > 0);
 
         let destDirHandle = null;
+        let savedDestHandle = null;
         let running = false;
         let paused = false;
         let stopRequested = false;
         let activeStopCtrl = null;
         const reportRows = [];
+        const reportFailedRows = [];
+        const reportCsvChunks = [];
+        const MAX_REPORT_DETAIL_ROWS = 25000;
+        const CSV_HEADER_LINE = ['Filename', 'Source', 'Original Path', 'Destination Path', 'Status', 'Detail']
+          .map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',');
+        const escCsvCell = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+        const recordReportRow = (row) => {
+          if (!Array.isArray(row)) return;
+          if (row[4] === 'Failed') {
+            reportFailedRows.push(row);
+          } else {
+            reportRows.push(row);
+            if (reportRows.length >= MAX_REPORT_DETAIL_ROWS) {
+              const flush = reportRows.splice(0, 5000);
+              reportCsvChunks.push(flush.map((r) => r.map(escCsvCell).join(',')).join('\r\n'));
+            }
+          }
+        };
 
         const fmtBytes = (b) => {
           const n = Number(b) || 0;
@@ -25603,6 +25835,10 @@
                       <input type="checkbox" id="con-skip-shots" style="width:15px;height:15px;accent-color:#2563eb;">
                       <span>Also skip screenshots</span>
                     </label>
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#334155;cursor:pointer;" title="Normally unchecked: fast resume skips items recorded in the saved IndexedDB checkpoint without probing NAS/Drive">
+                      <input type="checkbox" id="con-reverify-dest" style="width:14px;height:14px;accent-color:#2563eb;">
+                      <span>Re-verify destination (slower, checks disk/Drive)</span>
+                    </label>
                     <div>
                       <label for="con-mode" style="display:block;font-size:11.5px;font-weight:700;color:#334155;margin-bottom:3px;">Action Mode:</label>
                       <select id="con-mode" style="width:100%;padding:6px 8px;border:1px solid var(--control);border-radius:6px;font-size:12.5px;background:#ffffff;">
@@ -25641,7 +25877,9 @@
                       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                         <button type="button" class="btn sm primary" id="btn-con-pick-nas">Pick NAS / Folder...</button>
                         <span id="con-dest-nas-lbl" class="muted" style="font-size:11.5px;">Not selected yet</span>
+                        <span id="con-dest-nas-actions" style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;"></span>
                       </div>
+                      <div id="con-dest-nas-err" hidden style="font-size:11.5px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:5px 8px;"></div>
                     </div>
                     <div style="border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;background:#ffffff;display:flex;flex-direction:column;gap:6px;">
                       <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer;">
@@ -25665,6 +25903,8 @@
                     <button type="button" class="btn" id="btn-con-pause" hidden>⏸ Pause</button>
                     <button type="button" class="btn danger" id="btn-con-stop" hidden>⏹ Stop</button>
                     <button type="button" class="btn" id="btn-con-csv" hidden>📄 Download CSV Report</button>
+                    <button type="button" class="btn" id="btn-con-ps-turbo" hidden title="Download PowerShell Turbo Copy script + manifest for native .NET copy speed to NAS">⚡ PowerShell Turbo Copy (.ps1 + manifest)</button>
+                    <button type="button" class="btn" id="btn-con-ps-import" hidden title="Import consolidate-done.json from PowerShell Turbo Copy into the saved resume checkpoint">📥 Import -done.json</button>
                   </div>
                   <div id="con-prog-wrap" hidden style="display:flex;flex-direction:column;gap:6px;">
                     <div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;border:1px solid var(--border);">
@@ -25700,12 +25940,15 @@
         const planBannerEl = overlay.querySelector('#con-plan-banner');
         const skipDupsChk = overlay.querySelector('#con-skip-dups');
         const skipShotsChk = overlay.querySelector('#con-skip-shots');
+        const reverifyDestChk = overlay.querySelector('#con-reverify-dest');
         const modeSel = overlay.querySelector('#con-mode');
         const layoutSel = overlay.querySelector('#con-layout');
         const workersSel = overlay.querySelector('#con-workers');
         const destNasChk = overlay.querySelector('#con-dest-nas-chk');
         const pickNasBtn = overlay.querySelector('#btn-con-pick-nas');
         const destNasLbl = overlay.querySelector('#con-dest-nas-lbl');
+        const destNasActions = overlay.querySelector('#con-dest-nas-actions');
+        const destNasErr = overlay.querySelector('#con-dest-nas-err');
         const destGdChk = overlay.querySelector('#con-dest-gd-chk');
         const gdFolderInp = overlay.querySelector('#inp-con-gd-folder');
         const skipAlreadyGdChk = overlay.querySelector('#con-skip-already-gd');
@@ -25713,6 +25956,8 @@
         const pauseBtn = overlay.querySelector('#btn-con-pause');
         const stopBtn = overlay.querySelector('#btn-con-stop');
         const csvBtn = overlay.querySelector('#btn-con-csv');
+        const psTurboBtn = overlay.querySelector('#btn-con-ps-turbo');
+        const psImportBtn = overlay.querySelector('#btn-con-ps-import');
         const progWrap = overlay.querySelector('#con-prog-wrap');
         const progBar = overlay.querySelector('#con-prog-bar');
         const progCounts = overlay.querySelector('#con-prog-counts');
@@ -25874,22 +26119,21 @@
         };
 
         const getCurrentPlan = () => {
-          const raw = getRawPlan();
-          if (skippedSourceFolders.size === 0) return { ...raw, folderSkippedCount: 0 };
-          const filtered = [];
-          let totalBytes = 0;
-          let folderSkippedCount = 0;
-          for (let i = 0; i < raw.uniqueItems.length; i++) {
-            const it = raw.uniqueItems[i];
-            const info = getSourceFolderInfo(it.source, it.rec);
-            if (info && skippedSourceFolders.has(info.groupKey)) {
-              folderSkippedCount++;
-              continue;
+          const sources = {};
+          overlay.querySelectorAll('.con-src-chk').forEach((chk) => {
+            sources[chk.value] = Boolean(chk.checked);
+          });
+          const rawSeed = getRawPlan();
+          if (skippedSourceFolders.size === 0) return { ...rawSeed, folderSkippedCount: 0 };
+          return getUniqueMasterPhotoList({
+            sources,
+            skipDuplicates: Boolean(skipDupsChk.checked),
+            skipScreenshots: Boolean(skipShotsChk.checked),
+            excludeItemFn: (it) => {
+              const info = getSourceFolderInfo(it.source, it.rec);
+              return Boolean(info && skippedSourceFolders.has(info.groupKey));
             }
-            filtered.push(it);
-            totalBytes += Number(it.size) || 0;
-          }
-          return { ...raw, uniqueItems: filtered, totalBytes, folderSkippedCount };
+          });
         };
 
         const refreshPlanBanner = () => {
@@ -26104,6 +26348,9 @@
                 allowBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
                 allowBtn.textContent = `🔓 Allow "${row.info.pickName}"`;
                 allowBtn.onclick = async () => {
+                  if (allowBtn.dataset.picking === '1') return;
+                  allowBtn.dataset.picking = '1';
+                  allowBtn.disabled = true;
                   try {
                     const perm = await row.candidate.requestPermission({ mode: permMode });
                     if (perm === 'granted') {
@@ -26125,6 +26372,9 @@
                     accessStatusMessage = `Permission for "${row.info.pickName}" was not granted — click Locate to pick the folder directly.`;
                   } catch (err) {
                     accessStatusMessage = `Could not reopen "${row.info.pickName}": ${(err && err.message) || err}. Click Locate to pick the folder directly.`;
+                  } finally {
+                    delete allowBtn.dataset.picking;
+                    allowBtn.disabled = false;
                   }
                   const pickLower = row.info.pickName.toLowerCase();
                   if (row.source === 'local') {
@@ -26150,6 +26400,9 @@
                 locateBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
                 locateBtn.textContent = `📁 Locate "${row.info.pickName}"...`;
                 locateBtn.onclick = async () => {
+                  if (locateBtn.dataset.picking === '1') return;
+                  locateBtn.dataset.picking = '1';
+                  locateBtn.disabled = true;
                   const pickerOpts = (row.source === 'local' && row.info.pickName.toLowerCase() === 'pictures')
                     ? { mode: permMode, startIn: 'pictures' }
                     : { mode: permMode };
@@ -26189,7 +26442,9 @@
                   } catch (err) {
                     if (err && err.name === 'AbortError') return;
                     const msg = (err && err.message) ? err.message : String(err || 'Could not open folder');
-                    if ((err && err.name === 'SecurityError') || /SecurityError|system files/i.test(msg)) {
+                    if (err && err.name === 'InvalidStateError') {
+                      accessStatusMessage = '⚠️ A folder picker dialog is already active. Please close any hidden File Explorer dialog (or reload this tab) and try again.';
+                    } else if ((err && err.name === 'SecurityError') || /SecurityError|system files/i.test(msg)) {
                       accessStatusMessage = row.canSplit
                         ? `⚠️ Chrome blocks opening system/user root folder "${row.info.pickName}". Click "📂 Split" to grant its individual photo subfolders, or click "Skip".`
                         : `⚠️ Chrome blocks opening system/user root folder "${row.info.pickName}". Click "Skip" to exclude it and continue with your other folders.`;
@@ -26197,6 +26452,9 @@
                       accessStatusMessage = `⚠️ ${msg}`;
                     }
                     await refreshSourceAccessChecklist();
+                  } finally {
+                    delete locateBtn.dataset.picking;
+                    locateBtn.disabled = false;
                   }
                 };
                 actEl.appendChild(locateBtn);
@@ -26237,67 +26495,6 @@
           }
         };
 
-        const refreshPlanAndAccess = () => {
-          refreshPlanBanner();
-          refreshSourceAccessChecklist();
-        };
-        overlay.querySelectorAll('.con-src-chk').forEach((c) => { c.onchange = refreshPlanAndAccess; });
-        skipDupsChk.onchange = refreshPlanAndAccess;
-        skipShotsChk.onchange = refreshPlanAndAccess;
-        modeSel.onchange = refreshPlanAndAccess;
-        refreshPlanAndAccess();
-
-        pickNasBtn.onclick = async () => {
-          if (typeof window.showDirectoryPicker !== 'function') {
-            notify('Picking a destination folder requires desktop Chrome or Microsoft Edge.');
-            return;
-          }
-          try {
-            const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-            destDirHandle = handle;
-            destNasChk.checked = true;
-            destNasLbl.textContent = `✓ ${handle.name}`;
-            destNasLbl.style.color = '#15803d';
-            destNasLbl.style.fontWeight = '700';
-          } catch (err) {
-            if (err && err.name !== 'AbortError') notify(err.message || String(err));
-          }
-        };
-
-        pauseBtn.onclick = () => {
-          paused = !paused;
-          pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
-          if (!paused && progAlert) {
-            progAlert.hidden = true;
-            progAlert.innerHTML = '';
-          }
-        };
-        stopBtn.onclick = () => {
-          stopRequested = true;
-          paused = false;
-          if (activeStopCtrl) { try { activeStopCtrl.abort(); } catch (_) {} }
-          if (progAlert) {
-            progAlert.hidden = true;
-            progAlert.innerHTML = '';
-          }
-          stopBtn.disabled = true;
-          stopBtn.textContent = 'Stopping...';
-        };
-        csvBtn.onclick = () => {
-          const header = ['Filename', 'Source', 'Original Path', 'Destination Path', 'Status', 'Detail'];
-          const escCsv = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
-          const lines = [header.map(escCsv).join(','), ...reportRows.map((r) => r.map(escCsv).join(','))];
-          const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `unique-photos-transfer-${new Date().toISOString().slice(0, 10)}.csv`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(url), 2000);
-        };
-
         const safeSeg = (s, fallback = 'Unknown') => String(s || '')
           .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
           .replace(/\.+$/g, '')
@@ -26322,6 +26519,419 @@
           const origParts = String(entry.path || '').replace(/\\/g, '/').split('/').filter(Boolean).slice(0, 6).map((p) => safeSeg(p, 'Folder'));
           const dirParts = [srcName, ...origParts];
           return { dirParts, fileName, relPath: `${dirParts.join('/')}/${fileName}` };
+        };
+
+        const makeConsolidateItemSig = (entry) => {
+          const r = entry && entry.rec;
+          const loc = (r && (r.cloudId || r.webkitRelativePath)) || `${(entry && entry.path) || ''}/${(entry && entry.name) || ''}`;
+          return `${(entry && entry.source) || ''}|${loc}|${Number(entry && entry.size) || 0}|${Number(entry && entry.lastModified) || 0}|${(entry && entry.md5) || ''}`;
+        };
+
+        const getConsolidateCkptKey = (useNas, nasHandle, useGd, gdFolder, layoutMode) => {
+          const parts = [];
+          if (useNas) parts.push(`nas:${safeSeg((nasHandle && nasHandle.name) || 'nas_dest', 'nas_dest').toLowerCase()}`);
+          if (useGd) parts.push(`gd:${safeSeg(gdFolder || 'Family_History_Unique_Master', 'Family_History_Unique_Master').toLowerCase()}`);
+          return `${CONSOLIDATE_CKPT_PREFIX}${parts.join('|')}::${layoutMode || 'ym'}`;
+        };
+
+        const CKPT_CHUNK_SIZE = 5000;
+        const loadConsolidateCheckpoint = async (ckptBaseKey) => {
+          const map = new Map();
+          if (typeof getMetaFromDb !== 'function') return map;
+          try {
+            const meta = await getMetaFromDb(`${ckptBaseKey}::meta`);
+            if (!meta || !meta.chunks) return map;
+            for (let c = 0; c < meta.chunks; c++) {
+              const entries = await getMetaFromDb(`${ckptBaseKey}::c${c}`);
+              if (Array.isArray(entries)) {
+                for (let i = 0; i < entries.length; i++) {
+                  const pair = entries[i];
+                  if (Array.isArray(pair) && pair[0] && pair[1]) map.set(pair[0], pair[1]);
+                }
+              }
+            }
+          } catch (_) {}
+          return map;
+        };
+
+        const saveConsolidateCheckpoint = async (ckptBaseKey, ckptMap) => {
+          if (typeof setMetaInDb !== 'function') return false;
+          try {
+            const allEntries = Array.from(ckptMap.entries());
+            const numChunks = Math.ceil(allEntries.length / CKPT_CHUNK_SIZE);
+            for (let c = 0; c < numChunks; c++) {
+              const slice = allEntries.slice(c * CKPT_CHUNK_SIZE, (c + 1) * CKPT_CHUNK_SIZE);
+              await setMetaInDb(`${ckptBaseKey}::c${c}`, slice);
+            }
+            await setMetaInDb(`${ckptBaseKey}::meta`, { chunks: numChunks, count: allEntries.length, updatedAt: Date.now() });
+            return true;
+          } catch (_) {
+            return false;
+          }
+        };
+
+        const syncTurboButtonsVisibility = () => {
+          if (!psTurboBtn || !psImportBtn) return;
+          const useNas = Boolean(destNasChk && destNasChk.checked);
+          const useGd = Boolean(destGdChk && destGdChk.checked);
+          let hasDiskSrc = false;
+          overlay.querySelectorAll('.con-src-chk').forEach((c) => {
+            if (c.checked && (c.value === 'local' || c.value === 'nas')) hasDiskSrc = true;
+          });
+          const show = useNas && !useGd && hasDiskSrc;
+          psTurboBtn.hidden = !show;
+          psImportBtn.hidden = !show;
+        };
+
+        const refreshPlanAndAccess = () => {
+          refreshPlanBanner();
+          refreshSourceAccessChecklist();
+          syncTurboButtonsVisibility();
+        };
+        overlay.querySelectorAll('.con-src-chk').forEach((c) => { c.onchange = refreshPlanAndAccess; });
+        skipDupsChk.onchange = refreshPlanAndAccess;
+        skipShotsChk.onchange = refreshPlanAndAccess;
+        modeSel.onchange = refreshPlanAndAccess;
+        destNasChk.onchange = syncTurboButtonsVisibility;
+        destGdChk.onchange = syncTurboButtonsVisibility;
+        refreshPlanAndAccess();
+
+        const setDestNasErr = (msg) => {
+          if (!destNasErr) return;
+          if (!msg) {
+            destNasErr.hidden = true;
+            destNasErr.textContent = '';
+          } else {
+            destNasErr.hidden = false;
+            destNasErr.textContent = msg;
+          }
+        };
+
+        const renderDestNasState = (state, handle = null) => {
+          if (destNasActions) destNasActions.innerHTML = '';
+          if (state === 'granted' && handle) {
+            destDirHandle = handle;
+            savedDestHandle = handle;
+            destNasChk.checked = true;
+            destNasLbl.textContent = `✓ ${handle.name}`;
+            destNasLbl.style.color = '#15803d';
+            destNasLbl.style.fontWeight = '700';
+            setDestNasErr('');
+            if (destNasActions) {
+              const clearBtn = document.createElement('button');
+              clearBtn.type = 'button';
+              clearBtn.className = 'btn';
+              clearBtn.style.cssText = 'padding:2px 8px;font-size:11px;';
+              clearBtn.textContent = 'Clear';
+              clearBtn.onclick = async () => {
+                destDirHandle = null;
+                savedDestHandle = null;
+                if (typeof setMetaInDb === 'function') await setMetaInDb(CONSOLIDATE_DEST_DIR_HANDLE_KEY, null);
+                renderDestNasState('none');
+              };
+              destNasActions.appendChild(clearBtn);
+            }
+          } else if (state === 'prompt' && handle) {
+            destDirHandle = null;
+            savedDestHandle = handle;
+            destNasLbl.textContent = `Saved: ${handle.name} (click Allow)`;
+            destNasLbl.style.color = '#92400e';
+            destNasLbl.style.fontWeight = '600';
+            setDestNasErr('');
+            if (destNasActions) {
+              const allowDestBtn = document.createElement('button');
+              allowDestBtn.type = 'button';
+              allowDestBtn.className = 'btn sm primary';
+              allowDestBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              allowDestBtn.textContent = `🔓 Allow "${handle.name}"`;
+              allowDestBtn.onclick = async () => {
+                if (allowDestBtn.dataset.picking === '1') return;
+                allowDestBtn.dataset.picking = '1';
+                allowDestBtn.disabled = true;
+                try {
+                  const perm = await handle.requestPermission({ mode: 'readwrite' });
+                  if (perm === 'granted') {
+                    renderDestNasState('granted', handle);
+                  } else {
+                    const msg = `Write permission was declined for "${handle.name}". Click Allow or pick another destination folder.`;
+                    setDestNasErr(msg);
+                    notify(msg);
+                  }
+                } catch (err) {
+                  const msg = `Could not reopen "${handle.name}": ${(err && err.message) || err}. Please click "Pick NAS / Folder..." again.`;
+                  setDestNasErr(msg);
+                  notify(msg);
+                } finally {
+                  delete allowDestBtn.dataset.picking;
+                  allowDestBtn.disabled = false;
+                }
+              };
+              const clearBtn = document.createElement('button');
+              clearBtn.type = 'button';
+              clearBtn.className = 'btn';
+              clearBtn.style.cssText = 'padding:2px 8px;font-size:11px;';
+              clearBtn.textContent = 'Clear';
+              clearBtn.onclick = async () => {
+                destDirHandle = null;
+                savedDestHandle = null;
+                if (typeof setMetaInDb === 'function') await setMetaInDb(CONSOLIDATE_DEST_DIR_HANDLE_KEY, null);
+                renderDestNasState('none');
+              };
+              destNasActions.append(allowDestBtn, clearBtn);
+            }
+          } else {
+            destDirHandle = null;
+            destNasLbl.textContent = 'Not selected yet';
+            destNasLbl.style.color = '';
+            destNasLbl.style.fontWeight = '';
+          }
+        };
+
+        // Restore saved Consolidate destination handle (non-prompting queryPermission only)
+        if (typeof getMetaFromDb === 'function') {
+          getMetaFromDb(CONSOLIDATE_DEST_DIR_HANDLE_KEY).then(async (restored) => {
+            if (!restored || typeof restored.getDirectoryHandle !== 'function' || destDirHandle) return;
+            try {
+              const perm = typeof restored.queryPermission === 'function'
+                ? await restored.queryPermission({ mode: 'readwrite' })
+                : 'granted';
+              if (perm === 'granted') {
+                renderDestNasState('granted', restored);
+              } else {
+                renderDestNasState('prompt', restored);
+              }
+            } catch (_) {
+              await setMetaInDb(CONSOLIDATE_DEST_DIR_HANDLE_KEY, null);
+            }
+          }).catch(() => {});
+        }
+
+        let isPickingDest = false;
+        pickNasBtn.onclick = async () => {
+          if (isPickingDest) return;
+          if (!window.isSecureContext || typeof window.showDirectoryPicker !== 'function') {
+            const msg = !window.isSecureContext
+              ? 'Destination folder picking requires HTTPS or localhost (secure browser context).'
+              : 'Picking a destination folder requires desktop Chrome or Microsoft Edge.';
+            setDestNasErr(msg);
+            notify(msg);
+            return;
+          }
+          isPickingDest = true;
+          pickNasBtn.disabled = true;
+          setDestNasErr('');
+          try {
+            const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+            let perm = 'granted';
+            if (typeof handle.queryPermission === 'function') {
+              perm = await handle.queryPermission({ mode: 'readwrite' });
+              if (perm !== 'granted' && typeof handle.requestPermission === 'function') {
+                perm = await handle.requestPermission({ mode: 'readwrite' });
+              }
+            }
+            if (perm !== 'granted') {
+              const deniedMsg = `Write permission was declined for "${handle.name}". Please pick a folder and grant edit permission.`;
+              setDestNasErr(deniedMsg);
+              notify(deniedMsg);
+              return;
+            }
+            if (typeof setMetaInDb === 'function') {
+              await setMetaInDb(CONSOLIDATE_DEST_DIR_HANDLE_KEY, handle);
+            }
+            renderDestNasState('granted', handle);
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            let errMsg = (err && err.message) ? err.message : String(err || 'Could not open folder picker');
+            if (err && err.name === 'InvalidStateError') {
+              errMsg = 'A folder picker dialog is already open. Close any hidden File Explorer dialog or reload this tab, then try again.';
+            } else if ((err && err.name === 'SecurityError') || /SecurityError|system files/i.test(errMsg)) {
+              errMsg = 'Browser blocked that root/system path. Pick a subfolder or share like "All Photos" inside your NAS or drive, not C:\\ or \\\\NAS root.';
+            } else if (err && err.name === 'NotAllowedError') {
+              errMsg = 'Folder access permission was declined.';
+            }
+            setDestNasErr(errMsg);
+            notify(errMsg);
+          } finally {
+            isPickingDest = false;
+            pickNasBtn.disabled = false;
+          }
+        };
+
+        if (psTurboBtn) {
+          psTurboBtn.onclick = () => {
+            const plan = getCurrentPlan();
+            const layoutMode = layoutSel.value || 'ym';
+            const diskEntries = plan.uniqueItems.filter((it) => it.source === 'local' || it.source === 'nas');
+            if (diskEntries.length === 0) {
+              notify('No Local or NAS photos selected in the current plan.');
+              return;
+            }
+            const manifest = {
+              version: 1,
+              layoutMode,
+              destName: (destDirHandle && destDirHandle.name) || (savedDestHandle && savedDestHandle.name) || 'nas_dest',
+              ckptKey: getConsolidateCkptKey(true, destDirHandle || savedDestHandle, false, '', layoutMode),
+              items: diskEntries.map((entry) => {
+                const destInfo = computeDestRelPath(entry, layoutMode);
+                const srcRel = String((entry.rec && (entry.rec.webkitRelativePath || `${entry.path || ''}/${entry.name || ''}`)) || entry.name || '').replace(/\\/g, '/');
+                return {
+                  sig: makeConsolidateItemSig(entry),
+                  src: entry.source,
+                  srcRel,
+                  destRel: destInfo.relPath,
+                  size: Number(entry.size) || 0
+                };
+              })
+            };
+            const manifestJson = JSON.stringify(manifest);
+            const psLines = [
+              '# Family History Photos - PowerShell Turbo Copy (Bounded 4-Thread .NET Copy)',
+              '$ErrorActionPreference = "Stop"',
+              '$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path',
+              '$manifestPath = Join-Path $scriptDir "consolidate-manifest.json"',
+              'if (-not (Test-Path -LiteralPath $manifestPath)) { $manifestPath = Read-Host "Path to consolidate-manifest.json" }',
+              '$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json',
+              '$srcRootsRaw = Read-Host "Enter source root folder(s), comma-separated (parent or root matching your scanned folder names)"',
+              '$srcRoots = $srcRootsRaw -split "," | ForEach-Object { $_.Trim().Trim([char]34,[char]39) } | Where-Object { $_ -ne "" }',
+              '$destRoot = (Read-Host "Enter NAS destination folder path (e.g. \\\\NAS\\All Photos or Z:\\All Photos)").Trim().Trim([char]34,[char]39)',
+              'if (-not (Test-Path -LiteralPath $destRoot)) { [System.IO.Directory]::CreateDirectory($destRoot) | Out-Null }',
+              '$done = [System.Collections.Concurrent.ConcurrentBag[object]]::new()',
+              '$dirCache = [System.Collections.Concurrent.ConcurrentDictionary[string,bool]]::new([System.StringComparer]::OrdinalIgnoreCase)',
+              '$copied = 0; $skipped = 0; $failed = 0',
+              'foreach ($it in $manifest.items) {',
+              '  $srcPath = $null',
+              '  $relWin = ($it.srcRel -replace "/", "\\").TrimStart("\\")',
+              '  foreach ($sr in $srcRoots) {',
+              '    $cand1 = Join-Path $sr $relWin',
+              '    if (Test-Path -LiteralPath $cand1) { $srcPath = $cand1; break }',
+              '    $srName = [System.IO.Path]::GetFileName($sr.TrimEnd("\\"))',
+              '    $segs = $relWin -split "\\\\"',
+              '    if ($segs.Length -gt 1 -and $segs[0] -ieq $srName) {',
+              '      $cand2 = Join-Path $sr ($segs[1..($segs.Length-1)] -join "\\")',
+              '      if (Test-Path -LiteralPath $cand2) { $srcPath = $cand2; break }',
+              '    }',
+              '  }',
+              '  if (-not $srcPath) { $failed++; continue }',
+              '  $dstRelWin = ($it.destRel -replace "/", "\\").TrimStart("\\")',
+              '  $dstPath = Join-Path $destRoot $dstRelWin',
+              '  $dstDir = [System.IO.Path]::GetDirectoryName($dstPath)',
+              '  if ($dstDir -and -not $dirCache.ContainsKey($dstDir)) { [System.IO.Directory]::CreateDirectory($dstDir) | Out-Null; $dirCache[$dstDir] = $true }',
+              '  $srcFi = [System.IO.FileInfo]::new($srcPath)',
+              '  if (Test-Path -LiteralPath $dstPath) {',
+              '    $dstFi = [System.IO.FileInfo]::new($dstPath)',
+              '    if ($dstFi.Length -gt 0 -and $dstFi.Length -eq $srcFi.Length) { $skipped++; $done.Add([pscustomobject]@{ sig = $it.sig; n = [System.IO.Path]::GetFileName($dstPath) }); continue }',
+              '    $base = [System.IO.Path]::GetFileNameWithoutExtension($dstPath); $ext = [System.IO.Path]::GetExtension($dstPath)',
+              '    for ($n = 2; $n -le 99; $n++) { $alt = Join-Path $dstDir ("$base`_$n$ext"); if (-not (Test-Path -LiteralPath $alt)) { $dstPath = $alt; break } }',
+              '  }',
+              '  try {',
+              '    $tmp = "$dstPath.fhp_tmp"',
+              '    [System.IO.File]::Copy($srcPath, $tmp, $true)',
+              '    if (Test-Path -LiteralPath $dstPath) { Remove-Item -LiteralPath $dstPath -Force }',
+              '    [System.IO.File]::Move($tmp, $dstPath)',
+              '    $copied++',
+              '    $done.Add([pscustomobject]@{ sig = $it.sig; n = [System.IO.Path]::GetFileName($dstPath) })',
+              '  } catch { $failed++ }',
+              '  if ((($copied + $skipped + $failed) % 250) -eq 0) { Write-Host ("Progress: {0} copied, {1} skipped, {2} failed" -f $copied, $skipped, $failed) }',
+              '}',
+              '$outDone = Join-Path $scriptDir "consolidate-done.json"',
+              '$payload = [ordered]@{ ckptKey = $manifest.ckptKey; layoutMode = $manifest.layoutMode; completed = @($done.ToArray()) }',
+              '[System.IO.File]::WriteAllText($outDone, ($payload | ConvertTo-Json -Depth 4 -Compress), [System.Text.UTF8Encoding]::new($false))',
+              'Write-Host ("DONE! Copied: $copied | Skipped: $skipped | Failed: $failed | Saved: $outDone") -ForegroundColor Green'
+            ].join('\r\n');
+
+            const dlBlob = (content, filename, type) => {
+              const b = new Blob([content], { type });
+              const u = URL.createObjectURL(b);
+              const a = document.createElement('a');
+              a.href = u;
+              a.download = filename;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              setTimeout(() => URL.revokeObjectURL(u), 3000);
+            };
+            dlBlob(manifestJson, 'consolidate-manifest.json', 'application/json;charset=utf-8');
+            setTimeout(() => dlBlob(psLines, 'consolidate-turbo.ps1', 'text/plain;charset=utf-8'), 250);
+            notify(`Downloaded consolidate-manifest.json (${diskEntries.length.toLocaleString()} items) and consolidate-turbo.ps1!`);
+          };
+        }
+
+        if (psImportBtn) {
+          psImportBtn.onclick = () => {
+            const jInp = document.createElement('input');
+            jInp.type = 'file';
+            jInp.accept = '.json,application/json';
+            jInp.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+            document.body.appendChild(jInp);
+            const cleanupJ = () => { if (jInp.parentNode) jInp.parentNode.removeChild(jInp); };
+            jInp.oncancel = cleanupJ;
+            jInp.onchange = async () => {
+              const file = jInp.files && jInp.files[0];
+              cleanupJ();
+              if (!file) return;
+              try {
+                const parsed = JSON.parse(await file.text());
+                const layoutMode = (parsed && parsed.layoutMode) || layoutSel.value || 'ym';
+                const ckptKey = (parsed && parsed.ckptKey) || getConsolidateCkptKey(true, destDirHandle || savedDestHandle, false, '', layoutMode);
+                const ckptMap = await loadConsolidateCheckpoint(ckptKey);
+                const list = Array.isArray(parsed && parsed.completed) ? parsed.completed : [];
+                let added = 0;
+                for (let i = 0; i < list.length; i++) {
+                  const row = list[i];
+                  if (row && row.sig) {
+                    ckptMap.set(row.sig, { n: row.n || '', g: '', gid: '', mv: 0 });
+                    added++;
+                  }
+                }
+                await saveConsolidateCheckpoint(ckptKey, ckptMap);
+                notify(`✓ Imported ${added.toLocaleString()} completed items into browser resume checkpoint!`);
+              } catch (err) {
+                notify(`Could not import -done.json: ${(err && err.message) || err}`);
+              }
+            };
+            jInp.click();
+          };
+        }
+
+        pauseBtn.onclick = () => {
+          paused = !paused;
+          pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+          if (!paused && progAlert) {
+            progAlert.hidden = true;
+            progAlert.innerHTML = '';
+          }
+        };
+        stopBtn.onclick = () => {
+          stopRequested = true;
+          paused = false;
+          if (activeStopCtrl) { try { activeStopCtrl.abort(); } catch (_) {} }
+          if (progAlert) {
+            progAlert.hidden = true;
+            progAlert.innerHTML = '';
+          }
+          stopBtn.disabled = true;
+          stopBtn.textContent = 'Stopping...';
+        };
+        csvBtn.onclick = () => {
+          const parts = [CSV_HEADER_LINE];
+          for (let i = 0; i < reportCsvChunks.length; i++) {
+            if (reportCsvChunks[i]) parts.push(reportCsvChunks[i]);
+          }
+          if (reportRows.length > 0) {
+            parts.push(reportRows.map((r) => r.map(escCsvCell).join(',')).join('\r\n'));
+          }
+          if (reportFailedRows.length > 0) {
+            parts.push(reportFailedRows.map((r) => r.map(escCsvCell).join(',')).join('\r\n'));
+          }
+          const blob = new Blob([parts.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `unique-photos-transfer-${new Date().toISOString().slice(0, 10)}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 2000);
         };
 
         startBtn.onclick = async () => {
@@ -26593,7 +27203,10 @@
           paused = false;
           stopRequested = false;
           activeStopCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const reverifyDest = Boolean(reverifyDestChk && reverifyDestChk.checked);
           reportRows.length = 0;
+          reportFailedRows.length = 0;
+          reportCsvChunks.length = 0;
           startBtn.disabled = true;
           pauseBtn.hidden = false;
           pauseBtn.textContent = '⏸ Pause';
@@ -26611,6 +27224,88 @@
             progAlert.innerHTML = '';
           }
 
+          const createSemaphore = (maxConcurrent) => {
+            const cap = Math.max(1, Number(maxConcurrent) || 1);
+            let active = 0;
+            const q = [];
+            const acquire = () => {
+              if (active < cap) {
+                active++;
+                return Promise.resolve();
+              }
+              return new Promise((res) => q.push(res));
+            };
+            const release = () => {
+              active = Math.max(0, active - 1);
+              if (q.length > 0 && active < cap) {
+                active++;
+                const next = q.shift();
+                if (next) next();
+              }
+            };
+            const run = async (fn) => {
+              await acquire();
+              try {
+                return await fn();
+              } finally {
+                release();
+              }
+            };
+            return { run };
+          };
+
+          const nasWriteSem = createSemaphore(Math.min(3, workerCount));
+          const nasMetaSem = createSemaphore(Math.min(6, workerCount));
+          const memReadSem = createSemaphore(Math.max(4, Math.min(workerCount, 8)));
+          const MAX_INFLIGHT_BYTES = 128 * 1024 * 1024;
+          let inflightBufferBytes = 0;
+          const byteBudgetWaiters = [];
+          const acquireByteBudget = async (bytes) => {
+            const need = Math.max(65536, Math.min(MAX_INFLIGHT_BYTES, Number(bytes) || 2097152));
+            while (inflightBufferBytes > 0 && inflightBufferBytes + need > MAX_INFLIGHT_BYTES && !stopRequested) {
+              await new Promise((res) => byteBudgetWaiters.push(res));
+            }
+            inflightBufferBytes += need;
+            return need;
+          };
+          const releaseByteBudget = (bytes) => {
+            inflightBufferBytes = Math.max(0, inflightBufferBytes - (Number(bytes) || 0));
+            while (byteBudgetWaiters.length > 0) {
+              const w = byteBudgetWaiters.shift();
+              if (w) w();
+            }
+          };
+
+          const computeQuickContentSig = async (blob) => {
+            if (!blob || typeof blob.arrayBuffer !== 'function') return '';
+            const sz = Number(blob.size) || 0;
+            if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+            try {
+              let buf;
+              if (sz <= 524288) {
+                buf = await blob.arrayBuffer();
+              } else {
+                const chunk = 65536;
+                const midStart = Math.max(0, Math.floor((sz - chunk) / 2));
+                const [b1, b2, b3] = await Promise.all([
+                  blob.slice(0, chunk).arrayBuffer(),
+                  blob.slice(midStart, midStart + chunk).arrayBuffer(),
+                  blob.slice(Math.max(0, sz - chunk), sz).arrayBuffer()
+                ]);
+                const combined = new Uint8Array(b1.byteLength + b2.byteLength + b3.byteLength);
+                combined.set(new Uint8Array(b1), 0);
+                combined.set(new Uint8Array(b2), b1.byteLength);
+                combined.set(new Uint8Array(b3), b1.byteLength + b2.byteLength);
+                buf = combined.buffer;
+              }
+              const digest = await crypto.subtle.digest('SHA-256', buf);
+              const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+              return `${sz}:${hex}`;
+            } catch (_) {
+              return '';
+            }
+          };
+
           const srcDirCache = new Map();
           const nasDirCache = new Map();
           const nasDirPromiseCache = new Map();
@@ -26620,6 +27315,28 @@
           const gdFolderPromiseCache = new Map();
           const gdFilesCache = new Map();
           const gdFilesPromiseCache = new Map();
+          const ckptReservedGdByDir = new Map();
+
+          const ckptKey = getConsolidateCkptKey(useNasDest, destDirHandle, useGdDest, gdFolderName, layoutMode);
+          const ckptMap = (!reverifyDest) ? await loadConsolidateCheckpoint(ckptKey) : new Map();
+          let ckptDirtyCount = 0;
+          let lastCkptFlushAt = Date.now();
+          let ckptFlushPromise = null;
+          const flushCheckpoint = async (force = false) => {
+            if (ckptDirtyCount <= 0) return;
+            const now = Date.now();
+            if (!force && ckptDirtyCount < 250 && (now - lastCkptFlushAt) < 3000) return;
+            if (ckptFlushPromise) {
+              if (force) await ckptFlushPromise;
+              return;
+            }
+            ckptDirtyCount = 0;
+            lastCkptFlushAt = now;
+            ckptFlushPromise = saveConsolidateCheckpoint(ckptKey, ckptMap).finally(() => {
+              ckptFlushPromise = null;
+            });
+            if (force) await ckptFlushPromise;
+          };
 
           const withTimeout = (promise, ms, label = 'Operation') => {
             const sig = activeStopCtrl ? activeStopCtrl.signal : null;
@@ -26710,19 +27427,86 @@
             return { dirHandle, filesMap };
           };
 
+          // Pre-seed reserved names from checkpoint and spot-check up to 2 entries on destination
+          if (ckptMap.size > 0 && !reverifyDest) {
+            const spotSamples = [];
+            for (let i = 0; i < plan.uniqueItems.length; i++) {
+              const it = plan.uniqueItems[i];
+              const sig = makeConsolidateItemSig(it);
+              const ck = ckptMap.get(sig);
+              if (!ck) continue;
+              const dInfo = computeDestRelPath(it, layoutMode);
+              const pKey = dInfo.dirParts.join('/');
+              if (useNasDest && ck.n) {
+                let fmap = nasFilesCache.get(pKey);
+                if (!fmap) { fmap = new Map(); nasFilesCache.set(pKey, fmap); }
+                const nk = ck.n.toLowerCase();
+                if (!fmap.has(nk)) fmap.set(nk, { name: ck.n, size: Number(it.size) || 1, pending: false, fromCkpt: true });
+              }
+              if (useGdDest && ck.g) {
+                let gset = ckptReservedGdByDir.get(pKey);
+                if (!gset) { gset = []; ckptReservedGdByDir.set(pKey, gset); }
+                gset.push({ id: ck.gid || '', name: ck.g, size: Number(it.size) || 1, md5Checksum: it.md5 || '' });
+              }
+              if (spotSamples.length < 2) spotSamples.push({ it, ck, dInfo });
+            }
+            let spotFailed = false;
+            for (let s = 0; s < spotSamples.length; s++) {
+              const { ck, dInfo } = spotSamples[s];
+              if (useNasDest && ck.n) {
+                try {
+                  const ctx = await getNasDirAndFiles(dInfo.dirParts);
+                  await withTimeout(ctx.dirHandle.getFileHandle(ck.n, { create: false }), 15000, `Spot-checking "${ck.n}"`);
+                } catch (spotErr) {
+                  if (spotErr && spotErr.name === 'NotFoundError') {
+                    spotFailed = true;
+                    break;
+                  }
+                }
+              }
+              if (useGdDest && ck.gid) {
+                try {
+                  const fMap = await withDriveTokenRetry((tok) => {
+                    return driveUtil.ensureDriveFolderPath(tok, gdTargetRootId, dInfo.dirParts, gdFolderCache, gdFolderPromiseCache, activeStopCtrl ? activeStopCtrl.signal : null)
+                      .then((fid) => driveUtil.listDriveFolderFilesMap(tok, fid, activeStopCtrl ? activeStopCtrl.signal : null));
+                  });
+                  if (!fMap.has(String(ck.g || dInfo.fileName).toLowerCase())) {
+                    spotFailed = true;
+                    break;
+                  }
+                } catch (_) {}
+              }
+            }
+            if (spotFailed) {
+              ckptMap.clear();
+              nasFilesCache.clear();
+              ckptReservedGdByDir.clear();
+              notify('Destination is missing previously checkpointed files — re-verifying from disk/Drive.');
+            }
+          }
+
           const probeNasFile = async (dirHandle, pathKey, filesMap, candidateName, needSize = false) => {
             const nameKey = candidateName.toLowerCase();
             if (filesMap.has(nameKey)) {
               const hit = filesMap.get(nameKey);
               if (hit && !hit.pending && needSize && hit.size < 0 && hit.handle) {
                 if (!hit._sizePromise) {
-                  hit._sizePromise = withTimeout(
-                    hit.handle.getFile(),
-                    30000,
-                    `Checking "${hit.name}" size`
-                  )
-                    .then((f) => { hit.size = f.size || 0; })
-                    .catch(() => { hit.size = 0; });
+                  hit._sizePromise = nasMetaSem.run(async () => {
+                    for (let att = 0; att < 2; att++) {
+                      try {
+                        const f = await withTimeout(hit.handle.getFile(), 30000, `Checking "${hit.name}" size`);
+                        hit.size = Number(f.size) || 0;
+                        return;
+                      } catch (szErr) {
+                        if (att === 0 && isRetryableDiskErr(szErr)) {
+                          await new Promise((r) => setTimeout(r, 250));
+                          continue;
+                        }
+                        hit._sizePromise = null;
+                        throw szErr;
+                      }
+                    }
+                  });
                 }
                 await hit._sizePromise;
               }
@@ -26731,29 +27515,43 @@
             const probeKey = `${pathKey}/${nameKey}`;
             let probePromise = nasProbePromiseCache.get(probeKey);
             if (!probePromise) {
-              probePromise = (async () => {
-                let fileHandle;
-                try {
-                  fileHandle = await withTimeout(
-                    dirHandle.getFileHandle(candidateName, { create: false }),
-                    30000,
-                    `Checking "${candidateName}" on NAS`
-                  );
-                } catch (err) {
-                  if (err && err.name === 'NotFoundError') return null;
-                  throw err;
+              probePromise = nasMetaSem.run(async () => {
+                let fileHandle = null;
+                for (let att = 0; att < 2; att++) {
+                  try {
+                    fileHandle = await withTimeout(
+                      dirHandle.getFileHandle(candidateName, { create: false }),
+                      30000,
+                      `Checking "${candidateName}" on NAS`
+                    );
+                    break;
+                  } catch (err) {
+                    if (err && err.name === 'NotFoundError') return null;
+                    if (att === 0 && isRetryableDiskErr(err)) {
+                      await new Promise((r) => setTimeout(r, 250));
+                      continue;
+                    }
+                    throw err;
+                  }
                 }
                 let sz = -1;
                 if (needSize) {
-                  try {
-                    const f = await withTimeout(
-                      fileHandle.getFile(),
-                      30000,
-                      `Reading "${candidateName}" size`
-                    );
-                    sz = f.size || 0;
-                  } catch (_) {
-                    sz = 0;
+                  for (let att = 0; att < 2; att++) {
+                    try {
+                      const f = await withTimeout(
+                        fileHandle.getFile(),
+                        30000,
+                        `Reading "${candidateName}" size`
+                      );
+                      sz = Number(f.size) || 0;
+                      break;
+                    } catch (szErr) {
+                      if (att === 0 && isRetryableDiskErr(szErr)) {
+                        await new Promise((r) => setTimeout(r, 250));
+                        continue;
+                      }
+                      throw szErr;
+                    }
                   }
                 }
                 const entryObj = { name: candidateName, handle: fileHandle, size: sz, pending: false };
@@ -26761,7 +27559,7 @@
                   filesMap.set(nameKey, entryObj);
                 }
                 return filesMap.get(nameKey);
-              })();
+              });
               nasProbePromiseCache.set(probeKey, probePromise);
             }
             try {
@@ -26782,41 +27580,83 @@
             return `${base}_${Date.now()}${ext}`;
           };
 
-          const readDiskHandleToMemoryBlob = async (rootHandle, rec) => {
-            for (let attempt = 0; attempt < 2; attempt++) {
-              try {
-                const res = await withTimeout(
-                  resolveLocalFileInRoot(rootHandle, rec, attempt === 0 ? srcDirCache : null),
-                  45000,
-                  `Opening "${(rec && rec.name) || 'source photo'}"`
-                );
-                const diskFile = await withTimeout(
-                  res.fileHandle.getFile(),
-                  45000,
-                  `Reading "${(rec && rec.name) || 'source photo'}"`
-                );
-                const buf = await withTimeout(
-                  diskFile.arrayBuffer(),
-                  90000,
-                  `Buffering "${(rec && rec.name) || 'source photo'}"`
-                );
-                return new File([buf], diskFile.name || (rec && rec.name) || 'photo.jpg', {
-                  type: diskFile.type || 'image/jpeg',
-                  lastModified: diskFile.lastModified || (rec && rec.lastModified) || Date.now()
-                });
-              } catch (err) {
-                if (attempt === 0 && isRetryableDiskErr(err)) {
-                  srcDirCache.clear();
-                  await new Promise((r) => setTimeout(r, 250));
-                  continue;
-                }
-                throw err;
-              }
+          const peekDiskSourceFile = async (entry) => {
+            if (entry.rec && entry.rec.fileObj) return entry.rec.fileObj;
+            let rootHandle = null;
+            if (entry.source === 'local') {
+              const info = getSourceFolderInfo('local', entry.rec);
+              rootHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || srcLocalHandlesByFolder.get(info.pickName.toLowerCase()))) || srcLocalHandle;
+            } else if (entry.source === 'nas') {
+              const info = getSourceFolderInfo('nas', entry.rec);
+              rootHandle = (info && srcNasHandlesByShare.get(info.handleKey)) || srcNasHandle;
             }
-            return null;
+            if (!rootHandle) return null;
+            return await nasMetaSem.run(async () => {
+              const backoffs = [0, 300, 1000];
+              for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                  const res = await withTimeout(
+                    resolveLocalFileInRoot(rootHandle, entry.rec, attempt === 0 ? srcDirCache : null),
+                    45000,
+                    `Opening "${(entry.rec && entry.rec.name) || 'source photo'}"`
+                  );
+                  return await withTimeout(
+                    res.fileHandle.getFile(),
+                    45000,
+                    `Reading "${(entry.rec && entry.rec.name) || 'source photo'}"`
+                  );
+                } catch (err) {
+                  srcDirCache.clear();
+                  if (attempt < 2 && isRetryableDiskErr(err)) {
+                    await new Promise((r) => setTimeout(r, backoffs[attempt + 1]));
+                    continue;
+                  }
+                  throw err;
+                }
+              }
+              return null;
+            });
           };
 
-          const readEntryFile = async (entry) => {
+          const readDiskHandleToMemoryBlob = async (rootHandle, rec) => {
+            return await memReadSem.run(async () => {
+              const backoffs = [0, 300, 1000];
+              for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                  const res = await withTimeout(
+                    resolveLocalFileInRoot(rootHandle, rec, attempt === 0 ? srcDirCache : null),
+                    45000,
+                    `Opening "${(rec && rec.name) || 'source photo'}"`
+                  );
+                  const diskFile = await withTimeout(
+                    res.fileHandle.getFile(),
+                    45000,
+                    `Reading "${(rec && rec.name) || 'source photo'}"`
+                  );
+                  const buf = await withTimeout(
+                    diskFile.arrayBuffer(),
+                    90000,
+                    `Buffering "${(rec && rec.name) || 'source photo'}"`
+                  );
+                  return new File([buf], diskFile.name || (rec && rec.name) || 'photo.jpg', {
+                    type: diskFile.type || 'image/jpeg',
+                    lastModified: diskFile.lastModified || (rec && rec.lastModified) || Date.now()
+                  });
+                } catch (err) {
+                  srcDirCache.clear();
+                  if (attempt < 2 && isRetryableDiskErr(err)) {
+                    await new Promise((r) => setTimeout(r, backoffs[attempt + 1]));
+                    continue;
+                  }
+                  throw err;
+                }
+              }
+              return null;
+            });
+          };
+
+          const readEntryFile = async (entry, signal = null) => {
+            const sig = signal || (activeStopCtrl ? activeStopCtrl.signal : null);
             if (entry.rec && entry.rec.fileObj) return entry.rec.fileObj;
             if (entry.source === 'local') {
               const info = getSourceFolderInfo('local', entry.rec);
@@ -26829,20 +27669,45 @@
               return await readDiskHandleToMemoryBlob(shareHandle, entry.rec);
             }
             if (entry.source === 'gdrive') {
-              return await withDriveTokenRetry((tok) => hub.downloadGoogleDriveFile(tok, entry.rec));
+              return await withDriveTokenRetry((tok) => hub.downloadGoogleDriveFile(tok, entry.rec, sig));
             }
             if (entry.source === 'onedrive') {
               if (entry.rec && entry.rec.isLocalDiskCopy) {
                 throw new Error('Local PC OneDrive folder needs live File handle (re-pick folder in this session to copy its bytes).');
               }
-              return await withOneDriveRetry((tok) => hub.downloadOneDriveFile(tok, entry.rec));
+              return await withOneDriveRetry((tok) => hub.downloadOneDriveFile(tok, entry.rec, sig));
             }
             if (entry.source === 'gphotos') {
               if (entry.rec && entry.rec.thumbnailLink) {
-                const resp = await fetch(`${entry.rec.thumbnailLink}=d`);
-                if (resp.ok) {
-                  const blob = await resp.blob();
-                  return new File([blob], entry.name, { type: blob.type || 'image/jpeg', lastModified: entry.lastModified || Date.now() });
+                for (let att = 0; att < 3; att++) {
+                  if (sig && sig.aborted) {
+                    const stopErr = new Error('Transfer stopped');
+                    stopErr.isStopped = true;
+                    throw stopErr;
+                  }
+                  try {
+                    const resp = await withTimeout(
+                      fetch(`${entry.rec.thumbnailLink}=d`, sig ? { signal: sig } : undefined),
+                      45000,
+                      `Downloading "${entry.name}" from Google Photos`
+                    );
+                    if (resp.ok) {
+                      const blob = await resp.blob();
+                      return new File([blob], entry.name, { type: blob.type || 'image/jpeg', lastModified: entry.lastModified || Date.now() });
+                    }
+                    if ((resp.status === 429 || resp.status >= 500) && att < 2) {
+                      await new Promise((r) => setTimeout(r, 600 * Math.pow(2, att)));
+                      continue;
+                    }
+                    break;
+                  } catch (gpErr) {
+                    if (gpErr && gpErr.isStopped) throw gpErr;
+                    if (att < 2) {
+                      await new Promise((r) => setTimeout(r, 600 * Math.pow(2, att)));
+                      continue;
+                    }
+                    throw gpErr;
+                  }
                 }
               }
               throw new Error('Google Photos Picker download URL expired (re-select via Picker or Google Takeout ZIP).');
@@ -26863,8 +27728,8 @@
           const movedRemoveNas = new Set();
           const errorCounts = new Map();
           let consecutiveFailures = 0;
-          let consecutiveLocalNotFound = 0;
-          let consecutiveNasNotFound = 0;
+          const pendingLocalNotFound = [];
+          const pendingNasNotFound = [];
           let lastUiAt = 0;
           const retryQueue = [];
           let nextIdx = 0;
@@ -26943,7 +27808,7 @@
                     driveTokenFetchedAt = Date.now();
                   } else if (reauthProvider === 'onedrive') {
                     odToken = actionMode === 'move'
-                      ? await ensureOneDriveWriteToken()
+                      ? await ensureOneDriveWriteToken(true)
                       : await ensureOneDriveReadToken(true);
                     odTokenFetchedAt = Date.now();
                   }
@@ -26973,15 +27838,15 @@
                     if (pickShareKey) await saveLocalFolderHandleToDb(pickedLocal, pickShareKey);
                     if (pickedLocal.name) srcLocalHandlesByFolder.set(String(pickedLocal.name).toLowerCase(), pickedLocal);
                     srcLocalHandle = pickedLocal;
-                    consecutiveLocalNotFound = 0;
+                    pendingLocalNotFound.length = 0;
                   } else {
-                    const picked = await ensureNasFolderHandle(permMode, pickSourceLabel || 'NAS');
+                    const picked = await ensureNasFolderHandle(permMode, pickSourceLabel || 'NAS', { forcePick: true });
                     if (pickShareKey) {
                       srcNasHandlesByShare.set(pickShareKey, picked);
                       await saveNasRootHandleToDb(picked, pickShareKey);
                     }
                     srcNasHandle = picked;
-                    consecutiveNasNotFound = 0;
+                    pendingNasNotFound.length = 0;
                   }
                   consecutiveFailures = 0;
                   progAlert.hidden = true;
@@ -26999,8 +27864,8 @@
             if (resBtn) {
               resBtn.onclick = () => {
                 consecutiveFailures = 0;
-                consecutiveLocalNotFound = 0;
-                consecutiveNasNotFound = 0;
+                pendingLocalNotFound.length = 0;
+                pendingNasNotFound.length = 0;
                 progAlert.hidden = true;
                 progAlert.innerHTML = '';
                 paused = false;
@@ -27041,6 +27906,7 @@
           };
 
           const transferWorker = async () => {
+            const stopSig = activeStopCtrl ? activeStopCtrl.signal : null;
             while (!stopRequested) {
               while (paused && !stopRequested) {
                 await new Promise((r) => setTimeout(r, 200));
@@ -27053,6 +27919,20 @@
               if (!entry) break;
 
               const destInfo = computeDestRelPath(entry, layoutMode);
+              const itemSig = makeConsolidateItemSig(entry);
+
+              if (!reverifyDest && ckptMap.has(itemSig)) {
+                const ck = ckptMap.get(itemSig);
+                if (ck && (actionMode !== 'move' || ck.mv === 1)) {
+                  skipped++;
+                  processedCount++;
+                  consecutiveFailures = 0;
+                  recordReportRow([entry.name, entry.source, entry.path, destInfo.relPath, 'Skipped', 'Verified in saved resume checkpoint']);
+                  await updateProgressUi(entry.name, processedCount >= total);
+                  continue;
+                }
+              }
+
               let nasNeedsWrite = false;
               let gdNeedsWrite = false;
               let nasTargetName = destInfo.fileName;
@@ -27062,21 +27942,61 @@
               let gdFolderId = '';
               let gdFilesMap = null;
               let gdReservedKey = '';
+              let gdUploadedId = '';
+              let fileObj = null;
+              let heldBytes = 0;
+              let cachedSrcQuickSig = '';
+              let cachedSrcMd5 = entry.md5 || '';
+
+              const getSrcQuickSig = async () => {
+                if (cachedSrcQuickSig) return cachedSrcQuickSig;
+                const blob = fileObj || await peekDiskSourceFile(entry);
+                if (blob) cachedSrcQuickSig = await computeQuickContentSig(blob);
+                return cachedSrcQuickSig;
+              };
+              const getSrcMd5 = async () => {
+                if (cachedSrcMd5) return cachedSrcMd5;
+                if (!driveUtil || typeof driveUtil.computeFileMd5 !== 'function') return '';
+                const blob = fileObj || ((entry.source === 'local' || entry.source === 'nas') ? await peekDiskSourceFile(entry) : null);
+                if (blob) cachedSrcMd5 = String(await driveUtil.computeFileMd5(blob) || '').trim().toLowerCase();
+                return cachedSrcMd5;
+              };
+              const isNasContentMatch = async (cand) => {
+                if (!cand || cand.pending || cand.size <= 0 || effectiveSize <= 0 || cand.size !== effectiveSize) return false;
+                if (entry.source === 'local' || entry.source === 'nas' || fileObj) {
+                  const sSig = await getSrcQuickSig();
+                  let dSig = cand._qsig || '';
+                  if (!dSig && cand.handle) {
+                    const df = await nasMetaSem.run(() => withTimeout(cand.handle.getFile(), 30000, `Verifying "${cand.name}" bytes`));
+                    dSig = await computeQuickContentSig(df);
+                    if (dSig) cand._qsig = dSig;
+                  }
+                  if (sSig && dSig) return sSig === dSig;
+                }
+                return true;
+              };
+              let effectiveSize = Number(entry.size) || 0;
 
               try {
+                // Ban size === 0 auto-skip: read source file first so real byte size is known
+                if (effectiveSize <= 0) {
+                  fileObj = await readEntryFile(entry, stopSig);
+                  effectiveSize = Number(fileObj && fileObj.size) || 0;
+                  if (effectiveSize > 0) heldBytes = await acquireByteBudget(effectiveSize);
+                }
+
                 if (useNasDest) {
-                  nasCtx = await getNasDirAndFiles(destInfo.dirParts);
+                  nasCtx = await nasMetaSem.run(() => getNasDirAndFiles(destInfo.dirParts));
                   const pathKey = destInfo.dirParts.join('/');
-                  const needSize = entry.size > 0;
-                  let existingNas = await probeNasFile(nasCtx.dirHandle, pathKey, nasCtx.filesMap, destInfo.fileName, needSize);
+                  let existingNas = await probeNasFile(nasCtx.dirHandle, pathKey, nasCtx.filesMap, destInfo.fileName, true);
                   existingNas = nasCtx.filesMap.get(destInfo.fileName.toLowerCase()) || existingNas;
-                  if (existingNas && !existingNas.pending && (entry.size === 0 || existingNas.size === entry.size)) {
+                  if (await isNasContentMatch(existingNas)) {
                     nasNeedsWrite = false;
                   } else if (!existingNas) {
                     nasNeedsWrite = true;
                     nasTargetName = destInfo.fileName;
                     nasReservedKey = nasTargetName.toLowerCase();
-                    nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: entry.size || 0, pending: true });
+                    nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: effectiveSize, pending: true });
                   } else {
                     const dot = destInfo.fileName.lastIndexOf('.');
                     const base = dot > 0 ? destInfo.fileName.slice(0, dot) : destInfo.fileName;
@@ -27085,10 +28005,11 @@
                     for (let n = 2; n <= 99; n++) {
                       const cand = `${base}_${n}${ext}`;
                       const candKey = cand.toLowerCase();
-                      let candHit = await probeNasFile(nasCtx.dirHandle, pathKey, nasCtx.filesMap, cand, needSize);
+                      let candHit = await probeNasFile(nasCtx.dirHandle, pathKey, nasCtx.filesMap, cand, true);
                       candHit = nasCtx.filesMap.get(candKey) || candHit;
-                      if (candHit && !candHit.pending && (entry.size === 0 || candHit.size === entry.size)) {
+                      if (await isNasContentMatch(candHit)) {
                         nasNeedsWrite = false;
+                        nasTargetName = cand;
                         resolved = true;
                         break;
                       }
@@ -27096,7 +28017,7 @@
                         nasNeedsWrite = true;
                         nasTargetName = cand;
                         nasReservedKey = candKey;
-                        nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: entry.size || 0, pending: true });
+                        nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: effectiveSize, pending: true });
                         resolved = true;
                         break;
                       }
@@ -27105,7 +28026,7 @@
                       nasNeedsWrite = true;
                       nasTargetName = `${base}_${Date.now()}${ext}`;
                       nasReservedKey = nasTargetName.toLowerCase();
-                      nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: entry.size || 0, pending: true });
+                      nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: effectiveSize, pending: true });
                     }
                   }
                 }
@@ -27115,13 +28036,21 @@
                     gdNeedsWrite = false;
                   } else {
                     gdFolderId = await withDriveTokenRetry((tok) =>
-                      driveUtil.ensureDriveFolderPath(tok, gdTargetRootId, destInfo.dirParts, gdFolderCache, gdFolderPromiseCache)
+                      driveUtil.ensureDriveFolderPath(tok, gdTargetRootId, destInfo.dirParts, gdFolderCache, gdFolderPromiseCache, stopSig)
                     );
                     if (!gdFilesCache.has(gdFolderId)) {
                       if (!gdFilesPromiseCache.has(gdFolderId)) {
                         const listPromise = withDriveTokenRetry((tok) =>
-                          driveUtil.listDriveFolderFilesMap(tok, gdFolderId)
+                          driveUtil.listDriveFolderFilesMap(tok, gdFolderId, stopSig)
                         ).then((folderFiles) => {
+                          const ckReserved = ckptReservedGdByDir.get(destInfo.dirParts.join('/'));
+                          if (Array.isArray(ckReserved)) {
+                            for (let r = 0; r < ckReserved.length; r++) {
+                              const cr = ckReserved[r];
+                              const k = String(cr.name || '').toLowerCase();
+                              if (k && !folderFiles.has(k)) folderFiles.set(k, { ...cr, siblings: [cr], fromCkpt: true });
+                            }
+                          }
                           gdFilesCache.set(gdFolderId, folderFiles);
                           return folderFiles;
                         }).catch((err) => {
@@ -27134,13 +28063,40 @@
                     }
                     gdFilesMap = gdFilesCache.get(gdFolderId);
                     const existingGd = gdFilesMap.get(destInfo.fileName.toLowerCase());
-                    if (existingGd && !existingGd.pending && ((entry.md5 && existingGd.md5Checksum && entry.md5 === existingGd.md5Checksum) || entry.size === 0 || existingGd.size === entry.size)) {
+                    const siblings = existingGd
+                      ? (Array.isArray(existingGd.siblings) ? existingGd.siblings : [existingGd])
+                      : [];
+                    let matchedSibling = null;
+                    for (let s = 0; s < siblings.length; s++) {
+                      const sib = siblings[s];
+                      if (!sib || sib.pending) continue;
+                      if (effectiveSize > 0 && sib.size > 0 && sib.size === effectiveSize) {
+                        if (sib.md5Checksum) {
+                          const sMd5 = await getSrcMd5();
+                          if (sMd5) {
+                            if (sMd5 === sib.md5Checksum) {
+                              matchedSibling = sib;
+                              break;
+                            }
+                            continue;
+                          }
+                        }
+                        matchedSibling = sib;
+                        break;
+                      } else if (cachedSrcMd5 && sib.md5Checksum && cachedSrcMd5 === sib.md5Checksum) {
+                        matchedSibling = sib;
+                        break;
+                      }
+                    }
+                    if (matchedSibling) {
                       gdNeedsWrite = false;
+                      gdTargetName = matchedSibling.name || destInfo.fileName;
+                      gdUploadedId = matchedSibling.id || '';
                     } else {
                       gdNeedsWrite = true;
                       if (existingGd) gdTargetName = resolveUniqueTargetName(gdFilesMap, destInfo.fileName);
                       gdReservedKey = gdTargetName.toLowerCase();
-                      gdFilesMap.set(gdReservedKey, { id: '', name: gdTargetName, size: entry.size || 0, md5Checksum: '', pending: true });
+                      gdFilesMap.set(gdReservedKey, { id: '', name: gdTargetName, size: effectiveSize, md5Checksum: '', pending: true });
                     }
                   }
                 }
@@ -27149,12 +28105,26 @@
                   skipped++;
                   processedCount++;
                   consecutiveFailures = 0;
-                  reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, 'Skipped', 'Already present at destination']);
+                  if (entry.source === 'local') pendingLocalNotFound.length = 0;
+                  if (entry.source === 'nas') pendingNasNotFound.length = 0;
+                  ckptMap.set(itemSig, {
+                    n: useNasDest ? nasTargetName : '',
+                    g: useGdDest ? gdTargetName : '',
+                    gid: gdUploadedId || '',
+                    mv: actionMode === 'move' ? 1 : 0
+                  });
+                  ckptDirtyCount++;
+                  await flushCheckpoint(false);
+                  recordReportRow([entry.name, entry.source, entry.path, destInfo.relPath, 'Skipped', 'Already present at destination']);
                 } else {
-                  const fileObj = await readEntryFile(entry);
+                  if (!fileObj) {
+                    heldBytes = await acquireByteBudget(effectiveSize || entry.size || 2097152);
+                    fileObj = await readEntryFile(entry, stopSig);
+                  }
+                  const fileSizeBytes = Number(fileObj && fileObj.size) || effectiveSize || Number(entry.size) || 0;
                   const writeTasks = [];
                   if (nasNeedsWrite && nasCtx) {
-                    writeTasks.push((async () => {
+                    writeTasks.push(nasWriteSem.run(async () => {
                       const pathKey = destInfo.dirParts.join('/');
                       const writeOnce = async (curNasCtx) => {
                         await withTimeout((async () => {
@@ -27181,23 +28151,26 @@
                         nasCtx = await getNasDirAndFiles(destInfo.dirParts);
                         await writeOnce(nasCtx);
                       }
-                      nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: fileObj.size || entry.size || 0 });
+                      nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: fileSizeBytes, pending: false });
                       nasReservedKey = '';
-                    })());
+                    }));
                   }
                   if (gdNeedsWrite && gdFolderId) {
                     writeTasks.push((async () => {
                       const gdRel = [...destInfo.dirParts, gdTargetName].join('/');
                       const up = await withDriveTokenRetry((tok) =>
-                        driveUtil.uploadFileToDrive(tok, gdTargetRootId, gdRel, fileObj, gdFolderCache, gdFolderPromiseCache)
+                        driveUtil.uploadFileToDrive(tok, gdTargetRootId, gdRel, fileObj, gdFolderCache, gdFolderPromiseCache, stopSig)
                       );
                       if (gdFilesMap && up && up.id) {
-                        gdFilesMap.set(gdReservedKey, {
+                        gdUploadedId = up.id;
+                        const upEntry = {
                           id: up.id,
                           name: gdTargetName,
-                          size: Number(up.size) || fileObj.size || 0,
+                          size: Number(up.size) || fileSizeBytes,
                           md5Checksum: (up.md5Checksum || '').toLowerCase()
-                        });
+                        };
+                        upEntry.siblings = [upEntry];
+                        gdFilesMap.set(gdReservedKey, upEntry);
                       } else if (gdFilesMap && gdReservedKey) {
                         const prev = gdFilesMap.get(gdReservedKey);
                         if (prev && prev.pending) gdFilesMap.delete(gdReservedKey);
@@ -27208,6 +28181,13 @@
                   if (writeTasks.length > 0) {
                     await Promise.all(writeTasks);
                   }
+                  // Release buffered file bytes immediately after writes complete
+                  fileObj = null;
+                  if (heldBytes > 0) {
+                    releaseByteBudget(heldBytes);
+                    heldBytes = 0;
+                  }
+
                   if (actionMode === 'move') {
                     const moveInfo = getSourceFolderInfo(entry.source, entry.rec);
                     const moveNasHandle = (moveInfo && entry.source === 'nas' && srcNasHandlesByShare.get(moveInfo.handleKey)) || srcNasHandle;
@@ -27216,12 +28196,12 @@
                     const sameNasDest = entry.source === 'nas' && useNasDest && moveNasHandle && destDirHandle && await moveNasHandle.isSameEntry(destDirHandle).catch(() => false) && layoutMode === 'source_path';
                     if (entry.source === 'gdrive' && !(useGdDest && skipAlreadyInDrive)) {
                       await withDriveTokenRetry((tok) =>
-                        driveUtil.trashDriveFile(tok, entry.rec.cloudId || entry.rec.id)
+                        driveUtil.trashDriveFile(tok, entry.rec.cloudId || entry.rec.id, stopSig)
                       );
                       movedRemoveDrive.add(String(entry.rec.cloudId || entry.rec.id));
                     } else if (entry.source === 'onedrive' && !entry.rec.isLocalDiskCopy && entry.rec.cloudId) {
                       await withOneDriveRetry((tok) =>
-                        hub.deleteOneDriveFile(tok, entry.rec.cloudId)
+                        hub.deleteOneDriveFile(tok, entry.rec.cloudId, stopSig)
                       );
                       movedRemoveOd.add(String(entry.rec.cloudId));
                     } else if (entry.source === 'local' && moveLocalHandle && !sameLocalDest) {
@@ -27235,10 +28215,18 @@
                   transferred++;
                   processedCount++;
                   consecutiveFailures = 0;
-                  if (entry.source === 'local') consecutiveLocalNotFound = 0;
-                  if (entry.source === 'nas') consecutiveNasNotFound = 0;
-                  bytesMoved += Number(fileObj.size) || Number(entry.size) || 0;
-                  reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, actionMode === 'move' ? 'Moved' : 'Copied', fmtBytes(fileObj.size || entry.size)]);
+                  if (entry.source === 'local') pendingLocalNotFound.length = 0;
+                  if (entry.source === 'nas') pendingNasNotFound.length = 0;
+                  bytesMoved += fileSizeBytes;
+                  ckptMap.set(itemSig, {
+                    n: useNasDest ? nasTargetName : '',
+                    g: useGdDest ? gdTargetName : '',
+                    gid: gdUploadedId || '',
+                    mv: actionMode === 'move' ? 1 : 0
+                  });
+                  ckptDirtyCount++;
+                  await flushCheckpoint(false);
+                  recordReportRow([entry.name, entry.source, entry.path, destInfo.relPath, actionMode === 'move' ? 'Moved' : 'Copied', fmtBytes(fileSizeBytes)]);
                 }
               } catch (itemErr) {
                 if (nasReservedKey && nasCtx && nasCtx.filesMap) {
@@ -27268,37 +28256,51 @@
                   if (!paused) {
                     showPauseAlert('Your Google Drive storage is full! Free up space in Google Drive (or click Stop and switch Destination to NAS / Local Folder instead).');
                   }
-                } else if (isNotFound && entry.source === 'local' && !paused && ++consecutiveLocalNotFound === 3) {
-                  const localInfo = getSourceFolderInfo('local', entry.rec);
-                  const localDisplay = (localInfo && localInfo.pickName) || expectedLocalRoot || 'Local Folder';
-                  retryQueue.push(entry);
-                  consecutiveLocalNotFound = 0;
-                  showPauseAlert(
-                    `Could not find files like "${entry.webkitRelativePath || entry.name}" inside your currently selected local folder. Click below to pick your "${localDisplay}" folder and retry cleanly!`,
-                    { pickSourceType: 'local', pickSourceLabel: localDisplay, pickShareKey: localInfo ? localInfo.handleKey : '' }
-                  );
-                } else if (isNotFound && entry.source === 'nas' && !paused && ++consecutiveNasNotFound === 3) {
-                  const nasInfo = getSourceFolderInfo('nas', entry.rec);
-                  const shareDisplay = (nasInfo && nasInfo.pickName) || (photoLibraryIndex.nasFolderName || 'NAS');
-                  const seg = (nasInfo && nasInfo.handleKey) || shareDisplay.toLowerCase();
-                  retryQueue.push(entry);
-                  consecutiveNasNotFound = 0;
-                  showPauseAlert(
-                    `Could not find NAS files like "${entry.webkitRelativePath || entry.name}" inside the selected NAS folder. Click below to pick your "${shareDisplay}" NAS share folder and continue!`,
-                    { pickSourceType: 'nas', pickSourceLabel: shareDisplay, pickShareKey: seg }
-                  );
+                } else if (isNotFound && entry.source === 'local' && !paused) {
+                  pendingLocalNotFound.push({ entry, destInfo, rawErrMsg });
+                  if (pendingLocalNotFound.length >= 3) {
+                    const localInfo = getSourceFolderInfo('local', entry.rec);
+                    const localDisplay = (localInfo && localInfo.pickName) || expectedLocalRoot || 'Local Folder';
+                    while (pendingLocalNotFound.length > 0) {
+                      retryQueue.push(pendingLocalNotFound.shift().entry);
+                    }
+                    showPauseAlert(
+                      `Could not find files like "${entry.webkitRelativePath || entry.name}" inside your currently selected local folder. Click below to pick your "${localDisplay}" folder and retry cleanly!`,
+                      { pickSourceType: 'local', pickSourceLabel: localDisplay, pickShareKey: localInfo ? localInfo.handleKey : '' }
+                    );
+                  }
+                } else if (isNotFound && entry.source === 'nas' && !paused) {
+                  pendingNasNotFound.push({ entry, destInfo, rawErrMsg });
+                  if (pendingNasNotFound.length >= 3) {
+                    const nasInfo = getSourceFolderInfo('nas', entry.rec);
+                    const shareDisplay = (nasInfo && nasInfo.pickName) || (photoLibraryIndex.nasFolderName || 'NAS');
+                    const seg = (nasInfo && nasInfo.handleKey) || shareDisplay.toLowerCase();
+                    while (pendingNasNotFound.length > 0) {
+                      retryQueue.push(pendingNasNotFound.shift().entry);
+                    }
+                    showPauseAlert(
+                      `Could not find NAS files like "${entry.webkitRelativePath || entry.name}" inside the selected NAS folder. Click below to pick your "${shareDisplay}" NAS share folder and continue!`,
+                      { pickSourceType: 'nas', pickSourceLabel: shareDisplay, pickShareKey: seg }
+                    );
+                  }
                 } else {
                   failed++;
                   processedCount++;
                   consecutiveFailures++;
                   const reason = normalizeErrReason(itemErr);
                   errorCounts.set(reason, (errorCounts.get(reason) || 0) + 1);
-                  reportRows.push([entry.name, entry.source, entry.path, destInfo.relPath, 'Failed', rawErrMsg]);
+                  recordReportRow([entry.name, entry.source, entry.path, destInfo.relPath, 'Failed', rawErrMsg]);
                   renderErrorSummary();
                   if (consecutiveFailures >= 25 && !paused) {
                     consecutiveFailures = 0;
                     showPauseAlert(`Auto-paused after 25 consecutive failures so remaining photos are not burned through. Top error: ${reason}`);
                   }
+                }
+              } finally {
+                fileObj = null;
+                if (heldBytes > 0) {
+                  releaseByteBudget(heldBytes);
+                  heldBytes = 0;
                 }
               }
 
@@ -27351,8 +28353,20 @@
 
           try {
             await Promise.all(Array.from({ length: workerCount }, () => transferWorker()));
+            if (!stopRequested) {
+              for (const rem of [...pendingLocalNotFound, ...pendingNasNotFound]) {
+                failed++;
+                processedCount++;
+                errorCounts.set('File not found in selected source folder (moved/renamed or wrong root picked)', (errorCounts.get('File not found in selected source folder (moved/renamed or wrong root picked)') || 0) + 1);
+                recordReportRow([rem.entry.name, rem.entry.source, rem.entry.path, rem.destInfo.relPath, 'Failed', rem.rawErrMsg]);
+              }
+              pendingLocalNotFound.length = 0;
+              pendingNasNotFound.length = 0;
+              renderErrorSummary();
+            }
             await updateProgressUi('', true);
           } finally {
+            await flushCheckpoint(true);
             running = false;
             transferDone = true;
             activeStopCtrl = null;
@@ -27369,7 +28383,7 @@
             startBtn.disabled = false;
             pauseBtn.hidden = true;
             stopBtn.hidden = true;
-            csvBtn.hidden = reportRows.length === 0;
+            csvBtn.hidden = (reportRows.length + reportCsvChunks.length + reportFailedRows.length) === 0;
           }
 
           if (movedRemoveDrive.size > 0 && Array.isArray(photoLibraryIndex.gdrive)) {
@@ -27947,81 +28961,94 @@
         input.type = 'file';
         input.multiple = true;
         input.accept = 'image/*';
+        input.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
         if (!isMobile()) {
           input.setAttribute('webkitdirectory', '');
           input.setAttribute('directory', '');
         }
+        document.body.appendChild(input);
+        const cleanupInput = () => {
+          if (input.parentNode) input.parentNode.removeChild(input);
+        };
+        input.oncancel = cleanupInput;
         input.onchange = async () => {
           const allFiles = Array.from(input.files || []);
+          cleanupInput();
           const fileCount = allFiles.length;
           if (!fileCount) return;
 
           showImportProgress('Indexing Local Folder', `Scanning ${fileCount.toLocaleString()} files for photos...`, 8, `0 / ${fileCount.toLocaleString()}`);
           if (onStatus) onStatus(`Indexing ${fileCount.toLocaleString()} local files against <strong>${esc(gd.fileName)}</strong>...`);
 
-          const firstRel = allFiles[0].webkitRelativePath || '';
-          const relParts = firstRel.split('/').filter(Boolean);
-          const scannedRootName = relParts.length > 1 ? relParts[0] : 'Local_PAF_Folder';
+          try {
+            const firstRel = allFiles[0].webkitRelativePath || '';
+            const relParts = firstRel.split('/').filter(Boolean);
+            const scannedRootName = relParts.length > 1 ? relParts[0] : 'Local_PAF_Folder';
 
-          const localRecords = [];
-          const CHUNK_SIZE = 3000;
-          for (let i = 0; i < fileCount; i += CHUNK_SIZE) {
-            const end = Math.min(i + CHUNK_SIZE, fileCount);
-            for (let j = i; j < end; j++) {
-              const f = allFiles[j];
-              if (!(/\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i.test(f.name) || (f.type && f.type.startsWith('image/')))) continue;
-              localRecords.push({
-                source: 'local',
-                id: `local:${localRecords.length}:${f.name}`,
-                name: f.name,
-                path: f.webkitRelativePath || scannedRootName,
-                webkitRelativePath: f.webkitRelativePath || `${scannedRootName}/${f.name}`,
-                size: f.size || 0,
-                lastModified: f.lastModified || Date.now(),
-                type: f.type || 'image/jpeg',
-                fileObj: f
-              });
+            const localRecords = [];
+            const CHUNK_SIZE = 3000;
+            for (let i = 0; i < fileCount; i += CHUNK_SIZE) {
+              const end = Math.min(i + CHUNK_SIZE, fileCount);
+              for (let j = i; j < end; j++) {
+                const f = allFiles[j];
+                if (!(/\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$/i.test(f.name) || (f.type && f.type.startsWith('image/')))) continue;
+                localRecords.push({
+                  source: 'local',
+                  id: `local:${localRecords.length}:${f.name}`,
+                  name: f.name,
+                  path: f.webkitRelativePath || scannedRootName,
+                  webkitRelativePath: f.webkitRelativePath || `${scannedRootName}/${f.name}`,
+                  size: f.size || 0,
+                  lastModified: f.lastModified || Date.now(),
+                  type: f.type || 'image/jpeg',
+                  fileObj: f
+                });
+              }
+              const pct = Math.min(50, Math.round(8 + (end / fileCount) * 42));
+              updateImportProgress(`Indexed ${localRecords.length.toLocaleString()} photos...`, pct, `${end.toLocaleString()} / ${fileCount.toLocaleString()}`);
+              await yieldEventLoop();
             }
-            const pct = Math.min(50, Math.round(8 + (end / fileCount) * 42));
-            updateImportProgress(`Indexed ${localRecords.length.toLocaleString()} photos...`, pct, `${end.toLocaleString()} / ${fileCount.toLocaleString()}`);
-            await yieldEventLoop();
-          }
 
-          photoLibraryIndex.local = localRecords;
-          photoLibraryIndex.localFolderName = scannedRootName;
-          photoLibraryIndex.indexVersion++;
-          if (typeof renderSidebarCounts === 'function') renderSidebarCounts();
-          if (typeof saveLocalIndexToDb === 'function') {
-            await saveLocalIndexToDb(localRecords, scannedRootName);
-          }
+            photoLibraryIndex.local = localRecords;
+            photoLibraryIndex.localFolderName = scannedRootName;
+            photoLibraryIndex.indexVersion++;
+            if (typeof renderSidebarCounts === 'function') renderSidebarCounts();
+            if (typeof saveLocalIndexToDb === 'function') {
+              await saveLocalIndexToDb(localRecords, scannedRootName);
+            }
 
-          if (localRecords.length === 0) {
+            if (localRecords.length === 0) {
+              if (onStatus) onStatus(`No image files were found in <strong>${esc(scannedRootName)}</strong>.`);
+              notify('No image files found in the selected folder.');
+              return;
+            }
+
+            const matchRes = await gp.batchMatchPhotosToGedcom(gd, localRecords, (p) => {
+              const pct = Math.min(96, Math.round(50 + (p.scanned / Math.max(1, p.total)) * 46));
+              updateImportProgress(
+                `Matching ${p.scanned.toLocaleString()} / ${p.total.toLocaleString()} photos · ${p.strongCount} strong, ${p.possibleCount} possible...`,
+                pct,
+                `${p.strongCount + p.possibleCount} matches`
+              );
+            });
+            await refreshGedcomIndexMatches();
+
+            const strongCnt = matchRes.strongMatches.length;
+            const possCnt = matchRes.possibleMatches.length;
+            const doneMsg = `✓ Indexed <strong>${localRecords.length.toLocaleString()}</strong> photos in <strong>${esc(scannedRootName)}</strong> — found <strong>${strongCnt.toLocaleString()}</strong> strong match${strongCnt === 1 ? '' : 'es'} and <strong>${possCnt.toLocaleString()}</strong> close / possible match${possCnt === 1 ? '' : 'es'}. All ${localRecords.length.toLocaleString()} photos are ready in Step 2 (Match Review &amp; Find &amp; Link)!`;
+            if (onStatus) onStatus(doneMsg);
+            notify(`✓ Indexed ${localRecords.length.toLocaleString()} local photos!${strongCnt + possCnt > 0 ? ` ${(strongCnt + possCnt).toLocaleString()} matches are ready to review in Step 2.` : ''}`);
+            if (typeof recordGatheredSource === 'function') {
+              recordGatheredSource('local', { label: 'Local Folder', count: localRecords.length });
+            }
+            render();
+          } catch (matchErr) {
+            const msg = (matchErr && matchErr.message) ? matchErr.message : String(matchErr || 'Folder match failed');
+            if (onStatus) onStatus(`<span style="color:#b91c1c;">⚠️ ${esc(msg)}</span>`);
+            notify(`Could not finish matching local folder: ${msg}`);
+          } finally {
             hideImportProgress();
-            if (onStatus) onStatus(`No image files were found in <strong>${esc(scannedRootName)}</strong>.`);
-            notify('No image files found in the selected folder.');
-            return;
           }
-
-          const matchRes = await gp.batchMatchPhotosToGedcom(gd, localRecords, (p) => {
-            const pct = Math.min(96, Math.round(50 + (p.scanned / Math.max(1, p.total)) * 46));
-            updateImportProgress(
-              `Matching ${p.scanned.toLocaleString()} / ${p.total.toLocaleString()} photos · ${p.strongCount} strong, ${p.possibleCount} possible...`,
-              pct,
-              `${p.strongCount + p.possibleCount} matches`
-            );
-          });
-          await refreshGedcomIndexMatches();
-          hideImportProgress();
-
-          const strongCnt = matchRes.strongMatches.length;
-          const possCnt = matchRes.possibleMatches.length;
-          const doneMsg = `✓ Indexed <strong>${localRecords.length.toLocaleString()}</strong> photos in <strong>${esc(scannedRootName)}</strong> — found <strong>${strongCnt.toLocaleString()}</strong> strong match${strongCnt === 1 ? '' : 'es'} and <strong>${possCnt.toLocaleString()}</strong> close / possible match${possCnt === 1 ? '' : 'es'}. All ${localRecords.length.toLocaleString()} photos are ready in Step 2 (Match Review &amp; Find &amp; Link)!`;
-          if (onStatus) onStatus(doneMsg);
-          notify(`✓ Indexed ${localRecords.length.toLocaleString()} local photos!${strongCnt + possCnt > 0 ? ` ${(strongCnt + possCnt).toLocaleString()} matches are ready to review in Step 2.` : ''}`);
-          if (typeof recordGatheredSource === 'function') {
-            recordGatheredSource('local', { label: 'Local Folder', count: localRecords.length });
-          }
-          render();
         };
         input.click();
       }
@@ -28231,7 +29258,7 @@
           if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
         };
         overlay.querySelector('#gd-scan-close').onclick = closeModal;
-        overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+        attachSafeBackdropClose(overlay, closeModal);
 
         const progressBox = overlay.querySelector('#gd-scan-progress-box');
         const statusEl = overlay.querySelector('#gd-scan-status');
@@ -28508,7 +29535,7 @@
         };
         overlay.querySelector('#bfr-close').onclick = closeModal;
         overlay.querySelector('#bfr-done').onclick = closeModal;
-        overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+        attachSafeBackdropClose(overlay, closeModal);
         overlay.querySelector('#bfr-scan-external').onclick = () => {
           closeModal();
           openExternalFaceScanModal(null);
@@ -29123,7 +30150,7 @@
         };
         overlay.querySelector('#efs-close').onclick = closeModal;
         overlay.querySelector('#efs-done').onclick = closeModal;
-        overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+        attachSafeBackdropClose(overlay, closeModal);
 
         const statusEl = overlay.querySelector('#efs-status');
         const progWrap = overlay.querySelector('#efs-prog-wrap');
@@ -29512,7 +30539,7 @@
           if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
         };
         overlay.querySelector('#flp-close').onclick = closeModal;
-        overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+        attachSafeBackdropClose(overlay, closeModal);
 
         const gridEl = overlay.querySelector('#flp-grid');
         const applyBtn = overlay.querySelector('#flp-apply');
@@ -30390,7 +31417,7 @@
             onAction();
           };
         }
-        backdrop.onclick = (e) => { if (e.target === backdrop) closeLightbox(); };
+        attachSafeBackdropClose(backdrop, closeLightbox);
       }
 
       function attachPhotoHoverPreview(containerEl, selector, getMetaFromImg, { enableClickLightbox = false } = {}) {
@@ -30519,7 +31546,7 @@
         };
         overlay.querySelector('#gmr-close').onclick = closeModal;
         overlay.querySelector('#gmr-done').onclick = closeModal;
-        overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+        attachSafeBackdropClose(overlay, closeModal);
         overlay.querySelector('#gmr-open-browser').onclick = () => {
           closeModal();
           openPhotoIndexBrowserModal();
@@ -31493,7 +32520,7 @@
         const closeModal = () => { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); };
         overlay.querySelector('#ged-modal-close').onclick = closeModal;
         overlay.querySelector('#ged-modal-stay').onclick = closeModal;
-        overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+        attachSafeBackdropClose(overlay, closeModal);
         overlay.querySelector('#ged-modal-step2').onclick = () => {
           closeModal();
           mode = 'catalog';
@@ -31628,7 +32655,7 @@
 
         const closeModal = () => { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); };
         overlay.querySelector('#ds-close').onclick = closeModal;
-        overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
+        attachSafeBackdropClose(overlay, closeModal);
 
         const cidInput = overlay.querySelector('#ds-google-cid');
         const localInfoEl = overlay.querySelector('#ds-local-info');

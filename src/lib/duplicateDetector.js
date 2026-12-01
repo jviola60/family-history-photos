@@ -41,15 +41,43 @@ export function getPairKey(p1, p2) {
  */
 export function normalizeBaseFilename(filename) {
   if (!filename) return '';
-  const withoutExt = filename.substring(0, filename.lastIndexOf('.')) || filename;
+  const dotIdx = filename.lastIndexOf('.');
+  const withoutExt = dotIdx > 0 ? filename.substring(0, dotIdx) : filename;
   const lower = withoutExt.toLowerCase();
 
   return lower
-    .replace(/\s*-\s*copy(?:\s*\(\d+\))?$/i, '') // " - Copy", " - Copy (2)"
-    .replace(/\s*\(\s*copy\s*\)$/i, '')          // " (copy)"
-    .replace(/\s*\(\d{1,3}\)$/i, '')             // " (1)", " (2)" - strictly inside parentheses!
-    .replace(/[_-](?:copy|thumb|thumbnail|dup)$/i, '') // "_copy", "_thumb", "_dup"
+    .replace(/\s*-\s*copy(?:\s*\(\d{1,3}\))?$/i, '') // " - Copy", " - Copy (2)"
+    .replace(/\s*\(\s*copy(?:\s+\d{1,3})?\s*\)$/i, '') // " (copy)", " (copy 2)"
+    .replace(/\s*\(\d{1,3}\)$/i, '')             // " (1)".." (999)" - never 4-digit years like (2020)
+    .replace(/[_-](?:copy|thumb|thumbnail|dup)\d{0,3}$/i, '') // "_copy", "_copy2", "_thumb", "_dup1"
     .trim();
+}
+
+function getCleanStem(filename) {
+  if (!filename) return '';
+  const dotIdx = filename.lastIndexOf('.');
+  return (dotIdx > 0 ? filename.substring(0, dotIdx) : filename).toLowerCase().trim();
+}
+
+function isCopyFilename(filename) {
+  const stem = getCleanStem(filename);
+  const norm = normalizeBaseFilename(filename);
+  return Boolean(stem && norm && stem !== norm);
+}
+
+export function rankBestPhoto(a, b) {
+  const mpA = (a.width || 0) * (a.height || 0);
+  const mpB = (b.width || 0) * (b.height || 0);
+  if (mpB !== mpA) return mpB - mpA;
+  const sizeA = a.size || 0;
+  const sizeB = b.size || 0;
+  if (sizeB !== sizeA) return sizeB - sizeA;
+  const copyA = isCopyFilename(a.name) ? 1 : 0;
+  const copyB = isCopyFilename(b.name) ? 1 : 0;
+  if (copyA !== copyB) return copyA - copyB;
+  const pathA = (a.relativePath || a.name || '').length;
+  const pathB = (b.relativePath || b.name || '').length;
+  return pathA - pathB;
 }
 
 /**
@@ -166,6 +194,19 @@ export async function findDuplicateGroups(photos, options = {}, onProgress = nul
 
   const groups = [];
   const assignedPhotoIds = new Set();
+  const fastHashCache = new Map();
+
+  const getCachedFastHash = async (photo) => {
+    if (!photo) return null;
+    const preset = photo.contentHash || photo.fastSig || photo.sha256 || photo.md5;
+    if (preset) return String(preset);
+    const cacheKey = photo.id || photo.relativePath || photo.name;
+    if (fastHashCache.has(cacheKey)) return fastHashCache.get(cacheKey);
+    const file = await getPhotoFileObject(photo, rootDirHandle);
+    const hash = file ? await computeFileHashFast(file) : null;
+    fastHashCache.set(cacheKey, hash);
+    return hash;
+  };
 
   try {
     // =========================================================================
@@ -187,40 +228,70 @@ export async function findDuplicateGroups(photos, options = {}, onProgress = nul
       }
 
       let exactNameGroupIdx = 0;
-      for (const [name, bucket] of exactNameBuckets.entries()) {
+      for (const [, bucket] of exactNameBuckets.entries()) {
         if (bucket.length > 1) {
           const subBuckets = new Map();
           for (const p of bucket) {
-            const sizeKey = p.size > 0 ? Math.round(p.size / 1024) : (p.width > 0 ? `${p.width}x${p.height}` : 'generic');
-            if (!subBuckets.has(sizeKey)) subBuckets.set(sizeKey, []);
-            subBuckets.get(sizeKey).push(p);
+            if (p.size > 0) {
+              const sizeKey = `size_${p.size}`;
+              if (!subBuckets.has(sizeKey)) subBuckets.set(sizeKey, []);
+              subBuckets.get(sizeKey).push(p);
+            } else {
+              const hash = await getCachedFastHash(p);
+              if (hash) {
+                const hashKey = `hash_${hash}`;
+                if (!subBuckets.has(hashKey)) subBuckets.set(hashKey, []);
+                subBuckets.get(hashKey).push(p);
+              }
+            }
           }
 
-          for (const [subKey, matched] of subBuckets.entries()) {
-            if (matched.length > 1) {
-              matched.sort((a, b) => (a.relativePath || '').length - (b.relativePath || '').length);
-              const best = matched[0];
-              const duplicates = matched.slice(1)
-                .filter(p => !ignoredPairs || !ignoredPairs.has(getPairKey(best, p)))
-                .map(p => ({
-                  photo: p,
-                  isExactMatch: true,
-                  similarityPercent: 100,
-                  matchReason: 'Identical File in Different Folders',
-                  megapixels: (p.width * p.height) / 1000000 || 0,
-                  size: p.size
-                }));
+          for (const [, rawMatched] of subBuckets.entries()) {
+            if (rawMatched.length < 2) continue;
+            // Split if known dimensions disagree by >2px, or if live file hashes disagree
+            const verifiedBuckets = new Map();
+            for (const p of rawMatched) {
+              const hash = await getCachedFastHash(p);
+              const dimPart = (p.width > 0 && p.height > 0) ? `${p.width}x${p.height}` : 'nodim';
+              const vKey = hash ? `h:${hash}` : `d:${dimPart}`;
+              if (!verifiedBuckets.has(vKey)) verifiedBuckets.set(vKey, []);
+              verifiedBuckets.get(vKey).push(p);
+            }
+            // If some items had dims and others had 'nodim' (and no hash), keep 'nodim' only with matching if single dim group
+            if (![...verifiedBuckets.keys()].some(k => k.startsWith('h:')) && verifiedBuckets.has('d:nodim')) {
+              const dimKeys = [...verifiedBuckets.keys()].filter(k => k !== 'd:nodim');
+              if (dimKeys.length === 1) {
+                verifiedBuckets.get(dimKeys[0]).push(...verifiedBuckets.get('d:nodim'));
+                verifiedBuckets.delete('d:nodim');
+              }
+            }
 
-              if (duplicates.length > 0) {
-                assignedPhotoIds.add(best.id);
-                duplicates.forEach(d => assignedPhotoIds.add(d.photo.id));
+            for (const [, matched] of verifiedBuckets.entries()) {
+              if (matched.length > 1) {
+                matched.sort(rankBestPhoto);
+                const best = matched[0];
+                const duplicates = matched.slice(1)
+                  .filter(p => !ignoredPairs || !ignoredPairs.has(getPairKey(best, p)))
+                  .map(p => ({
+                    photo: p,
+                    isExactMatch: true,
+                    similarityPercent: 100,
+                    matchReason: 'Identical File in Different Folders',
+                    megapixels: (p.width * p.height) / 1000000 || 0,
+                    size: p.size
+                  }));
 
-                groups.push({
-                  groupId: `dup_exactname_${exactNameGroupIdx++}_${Date.now()}`,
-                  matchType: 'exact',
-                  bestToKeep: best,
-                  duplicateCandidates: duplicates
-                });
+                if (duplicates.length > 0) {
+                  assignedPhotoIds.add(best.id);
+                  duplicates.forEach(d => assignedPhotoIds.add(d.photo.id));
+
+                  groups.push({
+                    groupId: `dup_exactname_${exactNameGroupIdx++}_${Date.now()}`,
+                    matchType: 'exact',
+                    bestToKeep: best,
+                    duplicateCandidates: duplicates
+                  });
+                }
               }
             }
           }
@@ -250,26 +321,34 @@ export async function findDuplicateGroups(photos, options = {}, onProgress = nul
 
       for (const [baseName, bucket] of baseNameBuckets.entries()) {
         if (bucket.length > 1) {
+          bucket.sort(rankBestPhoto);
+          const refWithDims = bucket.find(p => p.width > 0 && p.height > 0) || null;
+          const refAspect = refWithDims ? (refWithDims.width / refWithDims.height) : null;
+          let refHash = null;
           const validGroup = [];
-          const refAspect = (bucket[0].width && bucket[0].height) ? (bucket[0].width / bucket[0].height) : null;
-          
+
           for (const p of bucket) {
-            if (refAspect && p.width && p.height) {
+            if (refAspect && p.width > 0 && p.height > 0) {
               const aspect = p.width / p.height;
-              if (Math.abs(aspect - refAspect) > 0.15) {
+              if (Math.abs(aspect - refAspect) <= 0.15) {
+                validGroup.push(p);
                 continue;
               }
             }
-            validGroup.push(p);
+            // No matching dimensions/aspect on both: require verified computeFileHashFast match
+            const pHash = await getCachedFastHash(p);
+            if (!pHash) continue;
+            if (!refHash) {
+              refHash = (refWithDims && refWithDims !== p) ? await getCachedFastHash(refWithDims) : pHash;
+              if (!refHash && bucket[0] !== p) refHash = await getCachedFastHash(bucket[0]);
+            }
+            if (refHash && pHash === refHash) {
+              validGroup.push(p);
+            }
           }
 
           if (validGroup.length > 1) {
-            validGroup.sort((a, b) => {
-              const mpA = (a.width * a.height) || 0;
-              const mpB = (b.width * b.height) || 0;
-              if (mpB !== mpA) return mpB - mpA;
-              return (b.size || 0) - (a.size || 0);
-            });
+            validGroup.sort(rankBestPhoto);
 
             const best = validGroup[0];
             const duplicates = validGroup.slice(1)
@@ -323,31 +402,42 @@ export async function findDuplicateGroups(photos, options = {}, onProgress = nul
       }
 
       let strictGroupIdx = 0;
-      for (const [strictKey, bucket] of strictCollisions.entries()) {
-        if (bucket.length > 1) {
-          bucket.sort((a, b) => (a.name || '').length - (b.name || '').length);
-          const best = bucket[0];
-          const duplicates = bucket.slice(1)
-            .filter(p => !ignoredPairs || !ignoredPairs.has(getPairKey(best, p)))
-            .map(p => ({
-              photo: p,
-              isExactMatch: true,
-              similarityPercent: 99,
-              matchReason: `Exact Size & Resolution Match (${p.width}×${p.height}, ${(p.size / 1024).toFixed(0)} KB)`,
-              megapixels: (p.width * p.height) / 1000000 || 0,
-              size: p.size
-            }));
+      for (const [, rawBucket] of strictCollisions.entries()) {
+        if (rawBucket.length > 1) {
+          const hashSubBuckets = new Map();
+          for (const p of rawBucket) {
+            const hash = await getCachedFastHash(p);
+            const hKey = hash ? `h:${hash}` : 'unhashed';
+            if (!hashSubBuckets.has(hKey)) hashSubBuckets.set(hKey, []);
+            hashSubBuckets.get(hKey).push(p);
+          }
 
-          if (duplicates.length > 0) {
-            assignedPhotoIds.add(best.id);
-            duplicates.forEach(d => assignedPhotoIds.add(d.photo.id));
+          for (const [, bucket] of hashSubBuckets.entries()) {
+            if (bucket.length < 2) continue;
+            bucket.sort(rankBestPhoto);
+            const best = bucket[0];
+            const duplicates = bucket.slice(1)
+              .filter(p => !ignoredPairs || !ignoredPairs.has(getPairKey(best, p)))
+              .map(p => ({
+                photo: p,
+                isExactMatch: true,
+                similarityPercent: 99,
+                matchReason: `Exact Size & Resolution Match (${p.width}×${p.height}, ${(p.size / 1024).toFixed(0)} KB)`,
+                megapixels: (p.width * p.height) / 1000000 || 0,
+                size: p.size
+              }));
 
-            groups.push({
-              groupId: `dup_strict_${strictGroupIdx++}_${Date.now()}`,
-              matchType: 'exact',
-              bestToKeep: best,
-              duplicateCandidates: duplicates
-            });
+            if (duplicates.length > 0) {
+              assignedPhotoIds.add(best.id);
+              duplicates.forEach(d => assignedPhotoIds.add(d.photo.id));
+
+              groups.push({
+                groupId: `dup_strict_${strictGroupIdx++}_${Date.now()}`,
+                matchType: 'exact',
+                bestToKeep: best,
+                duplicateCandidates: duplicates
+              });
+            }
           }
         }
       }

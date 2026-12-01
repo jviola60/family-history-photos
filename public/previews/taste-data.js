@@ -201,7 +201,7 @@
       el.id = 'ts-notice';
       el.setAttribute('role', 'status');
       el.setAttribute('aria-live', 'polite');
-      el.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:80;padding:10px 14px;border-radius:8px;background:var(--primary,#141414);color:var(--primary-ink,#fff);font-size:13px;line-height:18px;opacity:0;pointer-events:none;transition:opacity 150ms ease;';
+      el.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:200000;padding:10px 14px;border-radius:8px;background:var(--primary,#141414);color:var(--primary-ink,#fff);font-size:13px;line-height:18px;opacity:0;pointer-events:none;transition:opacity 150ms ease;';
       document.body.appendChild(el);
     }
     el.textContent = msg;
