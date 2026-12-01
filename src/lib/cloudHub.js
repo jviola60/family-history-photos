@@ -292,9 +292,29 @@ export async function tryRefreshGoogleTokenSilently(
   return promise;
 }
 
+function formatGoogleAuthError(rawMsg) {
+  const msg = String(rawMsg || 'Google sign-in cancelled.');
+  const origin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+  const host = typeof window !== 'undefined' && window.location ? window.location.hostname : '';
+  if (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:') {
+    return 'Google Sign-In cannot run from a local file:// page. Open https://jviola60.github.io/family-history-photos/ instead.';
+  }
+  if (/origin_mismatch/i.test(msg) || ((host === 'localhost' || host === '127.0.0.1') && /popup_closed|cancelled|access_denied|error/i.test(msg))) {
+    return `${msg} — Google Sign-In only allows registered web addresses (origin_mismatch). Use https://jviola60.github.io/family-history-photos/ or add ${origin} under "Authorized JavaScript origins" in Google Cloud Console.`;
+  }
+  if (/access_denied|org_internal|unverified/i.test(msg)) {
+    return `${msg} — If using another Google account while the app is in Testing mode, add that email under "Test users" or click "Publish App" under Google Auth Platform → Audience in Google Cloud Console.`;
+  }
+  return msg;
+}
+
 export async function requestGoogleToken(clientId, scope, opts = {}) {
   const cleanId = String(clientId || '').trim();
   if (!cleanId) throw new Error('Please enter your Google OAuth Client ID first.');
+
+  if (typeof window !== 'undefined' && window.location && window.location.protocol === 'file:') {
+    throw new Error('Google Sign-In cannot run from a local file:// page. Open https://jviola60.github.io/family-history-photos/ instead.');
+  }
 
   if (!opts.forcePrompt) {
     const cached = getCachedGoogleToken(scope);
@@ -315,7 +335,7 @@ export async function requestGoogleToken(clientId, scope, opts = {}) {
       ...(savedHint ? { hint: savedHint } : {}),
       callback: (resp) => {
         if (resp?.error) {
-          reject(new Error(resp.error_description || resp.error || 'Google sign-in cancelled.'));
+          reject(new Error(formatGoogleAuthError(resp.error_description || resp.error || 'Google sign-in cancelled.')));
           return;
         }
         if (!resp?.access_token) {
@@ -329,7 +349,7 @@ export async function requestGoogleToken(clientId, scope, opts = {}) {
         resolve(resp.access_token);
       },
       error_callback: (err) => {
-        reject(new Error(err?.message || err?.type || 'Google sign-in cancelled.'));
+        reject(new Error(formatGoogleAuthError(err?.message || err?.type || 'Google sign-in cancelled.')));
       }
     });
     client.requestAccessToken({ prompt: opts.forcePrompt ? 'consent' : '' });

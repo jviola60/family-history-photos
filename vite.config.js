@@ -50,5 +50,8 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api\/fal/, '')
       }
     }
+  },
+  preview: {
+    port: 5173
   }
 })
