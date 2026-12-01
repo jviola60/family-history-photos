@@ -26135,17 +26135,35 @@
           overlay.querySelectorAll('.con-src-chk').forEach((chk) => {
             sources[chk.value] = Boolean(chk.checked);
           });
-          const rawSeed = getRawPlan();
-          if (skippedSourceFolders.size === 0) return { ...rawSeed, folderSkippedCount: 0 };
-          return getUniqueMasterPhotoList({
+          const buildExcludeFn = () => (skippedSourceFolders.size > 0
+            ? (it) => {
+                const info = getSourceFolderInfo(it.source, it.rec);
+                return Boolean(info && skippedSourceFolders.has(info.groupKey));
+              }
+            : null);
+          let plan = getUniqueMasterPhotoList({
             sources,
             skipDuplicates: Boolean(skipDupsChk.checked),
             skipScreenshots: Boolean(skipShotsChk.checked),
-            excludeItemFn: (it) => {
-              const info = getSourceFolderInfo(it.source, it.rec);
-              return Boolean(info && skippedSourceFolders.has(info.groupKey));
-            }
+            excludeItemFn: buildExcludeFn()
           });
+          for (let pass = 0; pass < 3; pass++) {
+            const prevSkipCount = skippedSourceFolders.size;
+            const prevExpandCount = expandedLocalRoots.size;
+            autoDetectExpandedLocalRoots(plan.uniqueItems);
+            autoSkipAppFolders(plan.uniqueItems);
+            if (skippedSourceFolders.size === prevSkipCount && expandedLocalRoots.size === prevExpandCount) {
+              break;
+            }
+            plan = getUniqueMasterPhotoList({
+              sources,
+              skipDuplicates: Boolean(skipDupsChk.checked),
+              skipScreenshots: Boolean(skipShotsChk.checked),
+              excludeItemFn: buildExcludeFn()
+            });
+          }
+          if (typeof plan.folderSkippedCount !== 'number') plan.folderSkippedCount = 0;
+          return plan;
         };
 
         const refreshPlanBanner = () => {
@@ -26159,38 +26177,76 @@
 
         const refreshSourceAccessChecklist = async () => {
           const mySeq = ++accessRefreshSeq;
-          const raw = getRawPlan();
+          const activePlan = getCurrentPlan();
+          const raw = skippedSourceFolders.size > 0 ? getRawPlan() : activePlan;
           const permMode = modeSel.value === 'move' ? 'readwrite' : 'read';
           const groupMap = new Map();
+          const activeGroupKeys = new Set();
           const childSubsByHandleKey = new Map();
 
-          for (let i = 0; i < raw.uniqueItems.length; i++) {
-            const it = raw.uniqueItems[i];
-            if ((it.source !== 'local' && it.source !== 'nas') || !it.rec) continue;
-            if (permMode !== 'readwrite' && it.rec.fileObj) continue;
+          const ingestAccessRecord = (source, rec, isActivePass) => {
+            if ((source !== 'local' && source !== 'nas') || !rec) return;
+            if (permMode !== 'readwrite' && rec.fileObj) return;
+            const info = getSourceFolderInfo(source, rec);
+            if (!info) return;
+            if (!isActivePass && !skippedSourceFolders.has(info.groupKey)) return;
+            if (!isActivePass && activeGroupKeys.has(info.groupKey)) return;
 
-            const info = getSourceFolderInfo(it.source, it.rec);
-            if (!info) continue;
-
-            if (it.source === 'local' && !info.isRootFiles && info.depth < 5) {
-              const dirParts = splitRecordDirParts(it.rec);
-              if (dirParts.length > info.depth + 1) {
-                let subs = childSubsByHandleKey.get(info.handleKey);
-                if (!subs) {
-                  subs = new Set();
-                  childSubsByHandleKey.set(info.handleKey, subs);
+            if (isActivePass) {
+              activeGroupKeys.add(info.groupKey);
+              if (source === 'local' && !info.isRootFiles && info.depth < 5) {
+                const dirParts = splitRecordDirParts(rec);
+                if (dirParts.length > info.depth + 1) {
+                  let subs = childSubsByHandleKey.get(info.handleKey);
+                  if (!subs) {
+                    subs = new Set();
+                    childSubsByHandleKey.set(info.handleKey, subs);
+                  }
+                  subs.add(dirParts[info.depth + 1].toLowerCase());
                 }
-                subs.add(dirParts[info.depth + 1].toLowerCase());
               }
             }
 
             let grp = groupMap.get(info.groupKey);
             if (!grp) {
-              grp = { info, source: it.source, count: 0, sampleRecs: [] };
+              grp = { info, source, count: 0, sampleRecs: [] };
               groupMap.set(info.groupKey, grp);
             }
             grp.count++;
-            if (grp.sampleRecs.length < 3) grp.sampleRecs.push(it.rec);
+            if (isActivePass && grp.sampleRecs.length < 3) grp.sampleRecs.push(rec);
+          };
+
+          for (let i = 0; i < activePlan.uniqueItems.length; i++) {
+            const it = activePlan.uniqueItems[i];
+            ingestAccessRecord(it.source, it.rec, true);
+          }
+
+          if (skippedSourceFolders.size > 0) {
+            for (let i = 0; i < raw.uniqueItems.length; i++) {
+              const it = raw.uniqueItems[i];
+              ingestAccessRecord(it.source, it.rec, false);
+            }
+            const missingSkippedKeys = new Set();
+            for (const sk of skippedSourceFolders) {
+              if (!groupMap.has(sk)) missingSkippedKeys.add(sk);
+            }
+            if (missingSkippedKeys.size > 0) {
+              const checkSrcList = (srcName, list) => {
+                if (!Array.isArray(list)) return;
+                const chk = overlay.querySelector(`.con-src-chk[value="${srcName}"]`);
+                if (!chk || !chk.checked) return;
+                for (let i = 0; i < list.length; i++) {
+                  const r = list[i];
+                  if (!r) continue;
+                  const info = getSourceFolderInfo(srcName, r);
+                  if (info && missingSkippedKeys.has(info.groupKey)) {
+                    ingestAccessRecord(srcName, r, false);
+                  }
+                }
+              };
+              checkSrcList('local', photoLibraryIndex.local);
+              checkSrcList('nas', photoLibraryIndex.nas);
+            }
           }
 
           if (groupMap.size === 0) {
@@ -26296,7 +26352,35 @@
           const skipUnreadyQuickBtn = accessBoxEl.querySelector('#btn-con-skip-unready');
           if (skipUnreadyQuickBtn) {
             skipUnreadyQuickBtn.onclick = async () => {
-              for (const r of unreadyRows) skippedSourceFolders.add(r.info.groupKey);
+              for (let pass = 0; pass < 8; pass++) {
+                const curPlan = getCurrentPlan();
+                const candidateMap = new Map();
+                for (let i = 0; i < curPlan.uniqueItems.length; i++) {
+                  const it = curPlan.uniqueItems[i];
+                  if ((it.source !== 'local' && it.source !== 'nas') || !it.rec) continue;
+                  if (permMode !== 'readwrite' && it.rec.fileObj) continue;
+                  const info = getSourceFolderInfo(it.source, it.rec);
+                  if (info && !skippedSourceFolders.has(info.groupKey) && !candidateMap.has(info.groupKey)) {
+                    candidateMap.set(info.groupKey, { source: it.source, info });
+                  }
+                }
+                let newlySkipped = 0;
+                for (const entry of candidateMap.values()) {
+                  const cand = getCandidateHandleForGroup(entry.source, entry.info);
+                  let ready = false;
+                  if (cand) {
+                    try {
+                      ready = typeof cand.queryPermission !== 'function'
+                        || (await cand.queryPermission({ mode: permMode })) === 'granted';
+                    } catch (_) {}
+                  }
+                  if (!ready) {
+                    skippedSourceFolders.add(entry.info.groupKey);
+                    newlySkipped++;
+                  }
+                }
+                if (newlySkipped === 0) break;
+              }
               accessStatusMessage = '';
               if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
               refreshPlanBanner();
