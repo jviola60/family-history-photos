@@ -26616,6 +26616,27 @@
           const gdFilesCache = new Map();
           const gdFilesPromiseCache = new Map();
 
+          const withTimeout = (promise, ms, label = 'Operation') => {
+            let timer = null;
+            return Promise.race([
+              promise,
+              new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                  const err = new Error(`${label} timed out after ${Math.round(ms / 1000)}s`);
+                  err.isTimeout = true;
+                  reject(err);
+                }, ms);
+              })
+            ]).finally(() => {
+              if (timer) clearTimeout(timer);
+            });
+          };
+
+          const isRetryableDiskErr = (err) => Boolean(
+            (err && (err.isTimeout || err.name === 'InvalidStateError' || err.name === 'NotReadableError' || err.name === 'AbortError'))
+            || /state cached|could not be read|timed out/i.test(String((err && err.message) || err || ''))
+          );
+
           const getNasDirAndFiles = async (dirParts) => {
             const pathKey = dirParts.join('/');
             if (nasDirCache.has(pathKey)) {
@@ -26624,7 +26645,7 @@
             if (nasDirPromiseCache.has(pathKey)) {
               return await nasDirPromiseCache.get(pathKey);
             }
-            const promise = (async () => {
+            const promise = withTimeout((async () => {
               let cur = destDirHandle;
               for (let k = 0; k < dirParts.length; k++) {
                 cur = await cur.getDirectoryHandle(dirParts[k], { create: true });
@@ -26640,7 +26661,7 @@
               nasDirCache.set(pathKey, cur);
               nasFilesCache.set(pathKey, filesMap);
               return { dirHandle: cur, filesMap };
-            })();
+            })(), 60000, `Opening NAS destination folder "${pathKey || destDirHandle.name || 'NAS'}"`);
             nasDirPromiseCache.set(pathKey, promise);
             try {
               return await promise;
@@ -26661,19 +26682,51 @@
             return `${base}_${Date.now()}${ext}`;
           };
 
+          const readDiskHandleToMemoryBlob = async (rootHandle, rec) => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                const res = await withTimeout(
+                  resolveLocalFileInRoot(rootHandle, rec, attempt === 0 ? srcDirCache : null),
+                  45000,
+                  `Opening "${(rec && rec.name) || 'source photo'}"`
+                );
+                const diskFile = await withTimeout(
+                  res.fileHandle.getFile(),
+                  45000,
+                  `Reading "${(rec && rec.name) || 'source photo'}"`
+                );
+                const buf = await withTimeout(
+                  diskFile.arrayBuffer(),
+                  90000,
+                  `Buffering "${(rec && rec.name) || 'source photo'}"`
+                );
+                return new File([buf], diskFile.name || (rec && rec.name) || 'photo.jpg', {
+                  type: diskFile.type || 'image/jpeg',
+                  lastModified: diskFile.lastModified || (rec && rec.lastModified) || Date.now()
+                });
+              } catch (err) {
+                if (attempt === 0 && isRetryableDiskErr(err)) {
+                  srcDirCache.clear();
+                  await new Promise((r) => setTimeout(r, 250));
+                  continue;
+                }
+                throw err;
+              }
+            }
+            return null;
+          };
+
           const readEntryFile = async (entry) => {
             if (entry.rec && entry.rec.fileObj) return entry.rec.fileObj;
             if (entry.source === 'local') {
               const info = getSourceFolderInfo('local', entry.rec);
               const localHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || srcLocalHandlesByFolder.get(info.pickName.toLowerCase()))) || srcLocalHandle;
-              const res = await resolveLocalFileInRoot(localHandle, entry.rec, srcDirCache);
-              return await res.fileHandle.getFile();
+              return await readDiskHandleToMemoryBlob(localHandle, entry.rec);
             }
             if (entry.source === 'nas') {
               const info = getSourceFolderInfo('nas', entry.rec);
               const shareHandle = (info && srcNasHandlesByShare.get(info.handleKey)) || srcNasHandle;
-              const res = await resolveLocalFileInRoot(shareHandle, entry.rec, srcDirCache);
-              return await res.fileHandle.getFile();
+              return await readDiskHandleToMemoryBlob(shareHandle, entry.rec);
             }
             if (entry.source === 'gdrive') {
               return await withDriveTokenRetry((tok) => hub.downloadGoogleDriveFile(tok, entry.rec));
@@ -26916,7 +26969,11 @@
                   const existingNas = nasCtx.filesMap.get(destInfo.fileName.toLowerCase());
                   if (existingNas && !existingNas.pending && existingNas.size < 0 && entry.size > 0 && existingNas.handle) {
                     if (!existingNas._sizePromise) {
-                      existingNas._sizePromise = existingNas.handle.getFile()
+                      existingNas._sizePromise = withTimeout(
+                        existingNas.handle.getFile(),
+                        30000,
+                        `Checking "${existingNas.name}" size`
+                      )
                         .then((f) => { existingNas.size = f.size || 0; })
                         .catch(() => { existingNas.size = 0; });
                     }
@@ -26977,12 +27034,30 @@
                   const writeTasks = [];
                   if (nasNeedsWrite && nasCtx) {
                     writeTasks.push((async () => {
-                      const dstHandle = await nasCtx.dirHandle.getFileHandle(nasTargetName, { create: true });
-                      const writable = await dstHandle.createWritable({ keepExistingData: false });
+                      const pathKey = destInfo.dirParts.join('/');
+                      const writeOnce = async (curNasCtx) => {
+                        await withTimeout((async () => {
+                          const dstHandle = await curNasCtx.dirHandle.getFileHandle(nasTargetName, { create: true });
+                          const writable = await dstHandle.createWritable({ keepExistingData: false });
+                          try {
+                            await writable.write(fileObj);
+                          } finally {
+                            try { await writable.close(); } catch (_) {}
+                          }
+                        })(), 90000, `Writing "${nasTargetName}" to NAS/destination`);
+                      };
                       try {
-                        await writable.write(fileObj);
-                      } finally {
-                        try { await writable.close(); } catch (_) {}
+                        await writeOnce(nasCtx);
+                      } catch (nasWriteErr) {
+                        if (!isRetryableDiskErr(nasWriteErr)) throw nasWriteErr;
+                        const oldPending = nasCtx.filesMap && nasReservedKey ? nasCtx.filesMap.get(nasReservedKey) : null;
+                        if (oldPending && oldPending.pending) nasCtx.filesMap.delete(nasReservedKey);
+                        nasDirCache.delete(pathKey);
+                        nasDirPromiseCache.delete(pathKey);
+                        nasFilesCache.delete(pathKey);
+                        await new Promise((r) => setTimeout(r, 250));
+                        nasCtx = await getNasDirAndFiles(destInfo.dirParts);
+                        await writeOnce(nasCtx);
                       }
                       nasCtx.filesMap.set(nasReservedKey, { name: nasTargetName, size: fileObj.size || entry.size || 0 });
                       nasReservedKey = '';

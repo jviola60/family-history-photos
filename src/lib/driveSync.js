@@ -266,10 +266,29 @@ export async function compareLocalAndDrive(localFiles, driveFiles, { verifyMd5 =
   };
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 45000) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), Math.max(1000, timeoutMs)) : null;
+  try {
+    return await fetch(url, ctrl ? { ...options, signal: ctrl.signal } : options);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function fetchWithRetry(url, options, retries = 3) {
   let attempt = 0;
   while (true) {
-    const res = await fetch(url, options);
+    let res;
+    try {
+      res = await fetchWithTimeout(url, options, 45000);
+    } catch (err) {
+      if (attempt >= retries) throw err;
+      const delayMs = Math.min(8000, 600 * Math.pow(2, attempt)) + Math.floor(Math.random() * 300);
+      await new Promise((r) => setTimeout(r, delayMs));
+      attempt++;
+      continue;
+    }
     if (res.ok || (res.status !== 429 && res.status < 500) || attempt >= retries) {
       return res;
     }
@@ -421,13 +440,14 @@ export async function uploadFileToDrive(token, rootFolderId, relPath, file, fold
 
     let res;
     try {
-      res = await fetch(
+      res = await fetchWithTimeout(
         'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,md5Checksum,size',
         {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
           body: form
-        }
+        },
+        120000
       );
     } catch (netErr) {
       if (attempt < 3) {

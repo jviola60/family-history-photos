@@ -337,9 +337,24 @@ export async function requestGoogleToken(clientId, scope, opts = {}) {
 }
 
 async function fetchDriveWithRetry(url, token, attempt = 0) {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : null;
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      ...(ctrl ? { signal: ctrl.signal } : {})
+    });
+  } catch (netErr) {
+    if (timer) clearTimeout(timer);
+    if (attempt < 3) {
+      const waitMs = [800, 1800, 3500][attempt] || 2000;
+      await new Promise((r) => setTimeout(r, waitMs));
+      return fetchDriveWithRetry(url, token, attempt + 1);
+    }
+    throw netErr;
+  }
+  if (timer) clearTimeout(timer);
   if (res.status === 401) {
     clearCachedGoogleToken('https://www.googleapis.com/auth/drive.readonly');
     clearCachedGoogleToken('https://www.googleapis.com/auth/drive');
