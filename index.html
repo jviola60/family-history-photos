@@ -25978,6 +25978,7 @@
 
         const USER_PROFILE_SUBDIR_RE = /^(appdata|pictures|documents|desktop|downloads|onedrive|videos|music|contacts|favorites|links|saved games)$/i;
         const DRIVE_OR_USER_ROOT_RE = /^([a-z]:|users|home)$/i;
+        const ONEDRIVE_ROOT_RE = /^onedrive(\s*-.*)?$/i;
         const APP_SYSTEM_FOLDER_RE = /^(\..+|android|androidstudioprojects|appdata|application data|local settings|node_modules|program files|program files \(x86\)|programdata|windows|winsxs|temp|cache|caches|code cache|gpucache|thumbnails|scoop|chocolatey|miniconda3|anaconda3|venv|__pycache__|intel|amd|nvidia|inetpub|windowsimagebackup|system volume information|\$recycle\.bin|\$windows\.~bt|\$windows\.~ws|recovery|perflogs|msocache|cookies|nethood|printhood|recent|sendto|start menu|templates|contacts|searches|links|favorites|saved games|3d objects|tracing)$/i;
 
         const isAppOrSystemFolder = (info) => {
@@ -25996,71 +25997,80 @@
         };
 
         const autoDetectExpandedLocalRoots = (items) => {
-          const subdirsByTop = new Map();
-          for (let i = 0; i < items.length; i++) {
-            const it = items[i];
-            if (!it || it.source !== 'local' || !it.rec) continue;
-            const dirParts = splitRecordDirParts(it.rec);
-            const topSeg = dirParts[0] || photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder';
-            const topLower = topSeg.toLowerCase();
-            if (autoCheckedLocalRoots.has(topLower)) continue;
-            let set = subdirsByTop.get(topLower);
-            if (!set) {
-              set = new Set();
-              subdirsByTop.set(topLower, set);
+          for (let pass = 0; pass < 2; pass++) {
+            const subdirsByKey = new Map();
+            const segNameByKey = new Map();
+            for (let i = 0; i < items.length; i++) {
+              const it = items[i];
+              if (!it || it.source !== 'local' || !it.rec) continue;
+              const rawParts = splitRecordDirParts(it.rec);
+              const dirParts = rawParts.length > 0 ? rawParts : [photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder'];
+              let depth = 0;
+              let curKey = dirParts[0].toLowerCase();
+              while (expandedLocalRoots.has(curKey) && depth + 1 < dirParts.length && depth < 5) {
+                depth++;
+                curKey += `/${dirParts[depth].toLowerCase()}`;
+              }
+              if (autoCheckedLocalRoots.has(curKey)) continue;
+              if (!segNameByKey.has(curKey)) segNameByKey.set(curKey, dirParts[depth].toLowerCase());
+              let set = subdirsByKey.get(curKey);
+              if (!set) {
+                set = new Set();
+                subdirsByKey.set(curKey, set);
+              }
+              if (depth + 1 < dirParts.length) set.add(dirParts[depth + 1].toLowerCase());
             }
-            if (dirParts.length >= 2) set.add(dirParts[1].toLowerCase());
-          }
-          for (const [topLower, subSet] of subdirsByTop.entries()) {
-            autoCheckedLocalRoots.add(topLower);
-            let profileHitCount = 0;
-            for (const sub of subSet) {
-              if (USER_PROFILE_SUBDIR_RE.test(sub)) profileHitCount++;
+            let newlyExpanded = false;
+            for (const [curKey, subSet] of subdirsByKey.entries()) {
+              autoCheckedLocalRoots.add(curKey);
+              const segLower = segNameByKey.get(curKey) || '';
+              let profileHitCount = 0;
+              for (const sub of subSet) {
+                if (USER_PROFILE_SUBDIR_RE.test(sub)) profileHitCount++;
+              }
+              if (
+                DRIVE_OR_USER_ROOT_RE.test(segLower)
+                || (ONEDRIVE_ROOT_RE.test(segLower) && subSet.size >= 1)
+                || profileHitCount >= 2
+              ) {
+                if (!expandedLocalRoots.has(curKey)) {
+                  expandedLocalRoots.add(curKey);
+                  newlyExpanded = true;
+                }
+              }
             }
-            if (DRIVE_OR_USER_ROOT_RE.test(topLower) || profileHitCount >= 2) {
-              expandedLocalRoots.add(topLower);
-            }
+            if (!newlyExpanded) break;
           }
         };
 
         const getSourceFolderInfo = (source, rec) => {
           if (source !== 'local' && source !== 'nas') return null;
-          const dirParts = splitRecordDirParts(rec);
+          const rawParts = splitRecordDirParts(rec);
           if (source === 'local') {
-            const topSeg = dirParts[0] || photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder';
-            const topLower = topSeg.toLowerCase();
-            if (expandedLocalRoots.has(topLower)) {
-              if (dirParts.length >= 2) {
-                const subSeg = dirParts[1];
-                const handleKey = `${topLower}/${subSeg.toLowerCase()}`;
-                return {
-                  groupKey: `local:${handleKey}`,
-                  handleKey,
-                  displayPath: `${topSeg} / ${subSeg}`,
-                  pickName: subSeg,
-                  topRootLower: topLower,
-                  isSubfolder: true
-                };
-              }
-              return {
-                groupKey: `local:${topLower}`,
-                handleKey: topLower,
-                displayPath: `${topSeg} (root files)`,
-                pickName: topSeg,
-                topRootLower: topLower,
-                isSubfolder: false
-              };
+            const dirParts = rawParts.length > 0 ? rawParts : [photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder'];
+            let depth = 0;
+            const dispParts = [dirParts[0]];
+            let curKey = dirParts[0].toLowerCase();
+            while (expandedLocalRoots.has(curKey) && depth + 1 < dirParts.length && depth < 5) {
+              depth++;
+              dispParts.push(dirParts[depth]);
+              curKey += `/${dirParts[depth].toLowerCase()}`;
             }
+            const isRootFiles = expandedLocalRoots.has(curKey);
+            const pickName = dispParts[dispParts.length - 1];
+            const displayPath = isRootFiles ? `${dispParts.join(' / ')} (root files)` : dispParts.join(' / ');
             return {
-              groupKey: `local:${topLower}`,
-              handleKey: topLower,
-              displayPath: topSeg,
-              pickName: topSeg,
-              topRootLower: topLower,
-              isSubfolder: false
+              groupKey: `local:${curKey}`,
+              handleKey: curKey,
+              displayPath,
+              pickName,
+              topRootLower: dirParts[0].toLowerCase(),
+              depth,
+              isSubfolder: depth > 0,
+              isRootFiles
             };
           }
-          const topSeg = dirParts[0] || photoLibraryIndex.nasFolderName || 'NAS';
+          const topSeg = rawParts[0] || photoLibraryIndex.nasFolderName || 'NAS';
           const topLower = topSeg.toLowerCase();
           return {
             groupKey: `nas:${topLower}`,
@@ -26068,7 +26078,9 @@
             displayPath: topSeg,
             pickName: topSeg,
             topRootLower: topLower,
-            isSubfolder: false
+            depth: 0,
+            isSubfolder: false,
+            isRootFiles: false
           };
         };
 
@@ -26089,11 +26101,11 @@
           if (!info) return null;
           const pickLower = info.pickName.toLowerCase();
           if (source === 'local') {
-            return grantedLocalHandles.get(info.handleKey)
-              || _localFolderHandles.get(info.handleKey)
-              || grantedLocalHandles.get(pickLower)
+            const exact = grantedLocalHandles.get(info.handleKey) || _localFolderHandles.get(info.handleKey);
+            if (exact || info.isSubfolder) return exact || null;
+            return grantedLocalHandles.get(pickLower)
               || _localFolderHandles.get(pickLower)
-              || (!info.isSubfolder && _writableLocalRootHandle && String(_writableLocalRootHandle.name || '').trim().toLowerCase() === pickLower ? _writableLocalRootHandle : null);
+              || (_writableLocalRootHandle && String(_writableLocalRootHandle.name || '').trim().toLowerCase() === pickLower ? _writableLocalRootHandle : null);
           }
           if (source === 'nas') {
             return grantedNasHandles.get(info.handleKey)
@@ -26150,28 +26162,28 @@
           const raw = getRawPlan();
           const permMode = modeSel.value === 'move' ? 'readwrite' : 'read';
           const groupMap = new Map();
-          const childSubsByTopRoot = new Map();
+          const childSubsByHandleKey = new Map();
 
           for (let i = 0; i < raw.uniqueItems.length; i++) {
             const it = raw.uniqueItems[i];
             if ((it.source !== 'local' && it.source !== 'nas') || !it.rec) continue;
             if (permMode !== 'readwrite' && it.rec.fileObj) continue;
 
-            if (it.source === 'local') {
+            const info = getSourceFolderInfo(it.source, it.rec);
+            if (!info) continue;
+
+            if (it.source === 'local' && !info.isRootFiles && info.depth < 5) {
               const dirParts = splitRecordDirParts(it.rec);
-              const topLower = (dirParts[0] || photoLibraryIndex.localFolderName || rootFolderName || 'Local Folder').toLowerCase();
-              if (!expandedLocalRoots.has(topLower) && dirParts.length >= 2) {
-                let subs = childSubsByTopRoot.get(topLower);
+              if (dirParts.length > info.depth + 1) {
+                let subs = childSubsByHandleKey.get(info.handleKey);
                 if (!subs) {
                   subs = new Set();
-                  childSubsByTopRoot.set(topLower, subs);
+                  childSubsByHandleKey.set(info.handleKey, subs);
                 }
-                subs.add(dirParts[1].toLowerCase());
+                subs.add(dirParts[info.depth + 1].toLowerCase());
               }
             }
 
-            const info = getSourceFolderInfo(it.source, it.rec);
-            if (!info) continue;
             let grp = groupMap.get(info.groupKey);
             if (!grp) {
               grp = { info, source: it.source, count: 0, sampleRecs: [] };
@@ -26211,11 +26223,11 @@
                 }
               }
             }
-            const subCount = grp.source === 'local' && !expandedLocalRoots.has(grp.info.topRootLower)
-              ? (childSubsByTopRoot.get(grp.info.topRootLower)?.size || 0)
+            const subCount = grp.source === 'local' && !grp.info.isRootFiles
+              ? (childSubsByHandleKey.get(grp.info.handleKey)?.size || 0)
               : 0;
             const isAppSystem = grp.source === 'local' && isAppOrSystemFolder(grp.info);
-            rows.push({ ...grp, candidate, state, canSplit: subCount >= 2, isAppSystem });
+            rows.push({ ...grp, candidate, state, canSplit: subCount >= 1, isAppSystem });
           }
 
           if (mySeq !== accessRefreshSeq) return;
@@ -26357,7 +26369,7 @@
                       const candLower = String(row.candidate.name || '').trim().toLowerCase();
                       if (row.source === 'local') {
                         grantedLocalHandles.set(row.info.handleKey, row.candidate);
-                        if (candLower) grantedLocalHandles.set(candLower, row.candidate);
+                        if (candLower && !row.info.isSubfolder) grantedLocalHandles.set(candLower, row.candidate);
                         await saveLocalFolderHandleToDb(row.candidate, row.info.handleKey);
                       } else {
                         grantedNasHandles.set(row.info.handleKey, row.candidate);
@@ -26379,10 +26391,12 @@
                   const pickLower = row.info.pickName.toLowerCase();
                   if (row.source === 'local') {
                     grantedLocalHandles.delete(row.info.handleKey);
-                    grantedLocalHandles.delete(pickLower);
                     _localFolderHandles.delete(row.info.handleKey);
-                    _localFolderHandles.delete(pickLower);
-                    if (_writableLocalRootHandle === row.candidate) _writableLocalRootHandle = null;
+                    if (!row.info.isSubfolder) {
+                      grantedLocalHandles.delete(pickLower);
+                      _localFolderHandles.delete(pickLower);
+                      if (_writableLocalRootHandle === row.candidate) _writableLocalRootHandle = null;
+                    }
                   } else {
                     grantedNasHandles.delete(row.info.handleKey);
                     grantedNasHandles.delete(pickLower);
@@ -26429,7 +26443,7 @@
                     const pickedLower = String(picked.name || '').trim().toLowerCase();
                     if (row.source === 'local') {
                       grantedLocalHandles.set(row.info.handleKey, picked);
-                      if (pickedLower) grantedLocalHandles.set(pickedLower, picked);
+                      if (pickedLower && !row.info.isSubfolder) grantedLocalHandles.set(pickedLower, picked);
                       await saveLocalFolderHandleToDb(picked, row.info.handleKey);
                     } else {
                       grantedNasHandles.set(row.info.handleKey, picked);
@@ -26468,7 +26482,7 @@
                 splitBtn.textContent = '📂 Split';
                 splitBtn.title = `Break "${row.info.displayPath}" into its individual subfolders`;
                 splitBtn.onclick = async () => {
-                  expandedLocalRoots.add(row.info.topRootLower);
+                  expandedLocalRoots.add(row.info.handleKey);
                   accessStatusMessage = '';
                   refreshPlanBanner();
                   await refreshSourceAccessChecklist();
@@ -27115,7 +27129,7 @@
                 }
                 if (grantedHandle) {
                   srcLocalHandlesByFolder.set(info.handleKey, grantedHandle);
-                  srcLocalHandlesByFolder.set(info.pickName.toLowerCase(), grantedHandle);
+                  if (!info.isSubfolder) srcLocalHandlesByFolder.set(info.pickName.toLowerCase(), grantedHandle);
                   if (!srcLocalHandle) srcLocalHandle = grantedHandle;
                 } else {
                   missingFolders.push(info.displayPath);
@@ -27585,7 +27599,7 @@
             let rootHandle = null;
             if (entry.source === 'local') {
               const info = getSourceFolderInfo('local', entry.rec);
-              rootHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || srcLocalHandlesByFolder.get(info.pickName.toLowerCase()))) || srcLocalHandle;
+              rootHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || (!info.isSubfolder && srcLocalHandlesByFolder.get(info.pickName.toLowerCase())))) || srcLocalHandle;
             } else if (entry.source === 'nas') {
               const info = getSourceFolderInfo('nas', entry.rec);
               rootHandle = (info && srcNasHandlesByShare.get(info.handleKey)) || srcNasHandle;
@@ -27660,7 +27674,7 @@
             if (entry.rec && entry.rec.fileObj) return entry.rec.fileObj;
             if (entry.source === 'local') {
               const info = getSourceFolderInfo('local', entry.rec);
-              const localHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || srcLocalHandlesByFolder.get(info.pickName.toLowerCase()))) || srcLocalHandle;
+              const localHandle = (info && (srcLocalHandlesByFolder.get(info.handleKey) || (!info.isSubfolder && srcLocalHandlesByFolder.get(info.pickName.toLowerCase())))) || srcLocalHandle;
               return await readDiskHandleToMemoryBlob(localHandle, entry.rec);
             }
             if (entry.source === 'nas') {
@@ -27836,7 +27850,7 @@
                     const pKey = String(pickShareKey || pickSourceLabel || pickedLocal.name || expectedLocalRoot || '').toLowerCase();
                     if (pKey) srcLocalHandlesByFolder.set(pKey, pickedLocal);
                     if (pickShareKey) await saveLocalFolderHandleToDb(pickedLocal, pickShareKey);
-                    if (pickedLocal.name) srcLocalHandlesByFolder.set(String(pickedLocal.name).toLowerCase(), pickedLocal);
+                    if (pickedLocal.name && (!pickShareKey || !pickShareKey.includes('/'))) srcLocalHandlesByFolder.set(String(pickedLocal.name).toLowerCase(), pickedLocal);
                     srcLocalHandle = pickedLocal;
                     pendingLocalNotFound.length = 0;
                   } else {
@@ -28191,7 +28205,7 @@
                   if (actionMode === 'move') {
                     const moveInfo = getSourceFolderInfo(entry.source, entry.rec);
                     const moveNasHandle = (moveInfo && entry.source === 'nas' && srcNasHandlesByShare.get(moveInfo.handleKey)) || srcNasHandle;
-                    const moveLocalHandle = (moveInfo && entry.source === 'local' && (srcLocalHandlesByFolder.get(moveInfo.handleKey) || srcLocalHandlesByFolder.get(moveInfo.pickName.toLowerCase()))) || srcLocalHandle;
+                    const moveLocalHandle = (moveInfo && entry.source === 'local' && (srcLocalHandlesByFolder.get(moveInfo.handleKey) || (!moveInfo.isSubfolder && srcLocalHandlesByFolder.get(moveInfo.pickName.toLowerCase())))) || srcLocalHandle;
                     const sameLocalDest = entry.source === 'local' && useNasDest && moveLocalHandle && destDirHandle && await moveLocalHandle.isSameEntry(destDirHandle).catch(() => false) && layoutMode === 'source_path';
                     const sameNasDest = entry.source === 'nas' && useNasDest && moveNasHandle && destDirHandle && await moveNasHandle.isSameEntry(destDirHandle).catch(() => false) && layoutMode === 'source_path';
                     if (entry.source === 'gdrive' && !(useGdDest && skipAlreadyInDrive)) {
