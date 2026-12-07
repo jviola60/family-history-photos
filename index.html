@@ -25678,13 +25678,20 @@
           return { skipSnapshotsAndJunk, skipTinyIcons, customExcludeText, customExcludeList };
         };
 
+        let lastSharesRenderKey = '';
         const renderSharesBox = () => {
           const list = Array.isArray(photoLibraryIndex.nas) ? photoLibraryIndex.nas : [];
           if (list.length === 0) {
+            lastSharesRenderKey = 'empty';
             sharesBox.hidden = true;
             sharesBox.innerHTML = '';
             return;
           }
+          const cacheKey = `${photoLibraryIndex.indexVersion || 0}:${list.length}:${photoLibraryIndex.nasLabel || ''}`;
+          if (cacheKey === lastSharesRenderKey && !sharesBox.hidden) {
+            return;
+          }
+          lastSharesRenderKey = cacheKey;
           const byShare = new Map();
           for (let i = 0; i < list.length; i++) {
             const r = list[i];
@@ -25786,6 +25793,7 @@
 
         let queuedTargets = [];
         let activeSubfolderPickerId = null;
+        let pickerSeq = 0;
         const subfolderCache = new Map();
 
         const makeQueueKey = (t) => `${t.kind || ''}:${String(t.relRootPath || t.name || '').trim().toLowerCase()}`;
@@ -25829,7 +25837,7 @@
             queueBox.style.borderColor = '#cbd5e1';
             queueBox.innerHTML = `
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <span style="color:#334155;"><strong>Multi-Folder Import Queue:</strong> Add as many NAS folders as you want using <strong>Pick NAS Folder(s) to Add</strong>, <strong>Classic Folder Picker</strong>, or <strong>Drag &amp; Drop</strong> — then pick subfolders if needed and import all at once!</span>
+                <span style="color:#334155;"><strong>Multi-Folder Import Queue:</strong> Add as many NAS folders as you want using the picker button below, <strong>Classic Folder Picker</strong>, or <strong>Drag &amp; Drop</strong> (fastest for multiple folders at once) — then pick subfolders if needed and import all at once!</span>
               </div>
             `;
             return;
@@ -26069,7 +26077,7 @@
             if (state.phase === 'picking') {
               scanDirBtn.textContent = '⏳ Waiting for folder picker...';
               headline = '⏳ Waiting for Windows/Mac folder chooser...';
-              subtext = 'Select one of your shared NAS folders in the popup window (if you do not see it, check your taskbar or behind your browser).';
+              subtext = 'Click Network → your NAS in the left sidebar (or ↑ Up) to pick your next folder. Tip: to add many NAS folders in 1 second with no popup delay, Ctrl+Click them in regular File Explorer and drag them into the dashed box above.';
             } else if (state.phase === 'classic-picking') {
               scanDirBtn.textContent = '⏳ Waiting for Classic folder picker...';
               headline = '⏳ Classic Folder Picker is opening...';
@@ -26262,7 +26270,21 @@
           notifyNasScanListeners();
 
           try {
-            const rootHandle = await window.showDirectoryPicker({ mode: 'read' });
+            let rootHandle = null;
+            const pickOpts = {
+              mode: 'read',
+              startIn: 'desktop',
+              id: `nas_pick_${(++pickerSeq % 28) + 1}`
+            };
+            try {
+              rootHandle = await window.showDirectoryPicker(pickOpts);
+            } catch (optErr) {
+              if (optErr && (optErr.name === 'TypeError' || optErr.name === 'DataError')) {
+                rootHandle = await window.showDirectoryPicker({ mode: 'read' });
+              } else {
+                throw optErr;
+              }
+            }
             _nasScanState.active = false;
             _nasScanState.phase = '';
             const folderName = rootHandle.name || 'NAS';
