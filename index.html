@@ -4412,6 +4412,8 @@
       let _nasIndexRestoreStarted = false;
       let _nasRootDirHandle = null;
       let _nasShareHandles = new Map();
+      const NAS_PICKER_ID = 'nas_folder_picker';
+      let _nasLastPickedHandle = null;
       let _nasClassicFileInput = null;
       const _nasScanState = {
         active: false,
@@ -24678,6 +24680,54 @@
         });
       }
 
+      async function pickNasDirectory(mode = 'read') {
+        if (typeof window.showDirectoryPicker !== 'function') {
+          throw new Error('Direct NAS / network folder access requires Chrome or Microsoft Edge on desktop.');
+        }
+        const isDirHandle = (h) => Boolean(h && typeof h.getDirectoryHandle === 'function');
+        let startHandle = null;
+        if (isDirHandle(_nasLastPickedHandle)) {
+          startHandle = _nasLastPickedHandle;
+        } else if (isDirHandle(_nasRootDirHandle)) {
+          startHandle = _nasRootDirHandle;
+        } else if (_nasShareHandles && _nasShareHandles.size > 0) {
+          for (const h of _nasShareHandles.values()) {
+            if (isDirHandle(h)) startHandle = h;
+          }
+        }
+
+        const baseOpts = { mode, id: NAS_PICKER_ID };
+        const fallbackErrors = new Set(['TypeError', 'DataError', 'NotFoundError', 'InvalidStateError']);
+        const openWithBaseOpts = async () => {
+          try {
+            return await window.showDirectoryPicker(baseOpts);
+          } catch (optErr) {
+            if (optErr && (optErr.name === 'TypeError' || optErr.name === 'DataError')) {
+              return await window.showDirectoryPicker({ mode });
+            }
+            throw optErr;
+          }
+        };
+
+        let handle = null;
+        if (startHandle) {
+          try {
+            handle = await window.showDirectoryPicker({ ...baseOpts, startIn: startHandle });
+          } catch (startErr) {
+            if (startErr && fallbackErrors.has(startErr.name)) {
+              if (_nasLastPickedHandle === startHandle) _nasLastPickedHandle = null;
+              handle = await openWithBaseOpts();
+            } else {
+              throw startErr;
+            }
+          }
+        } else {
+          handle = await openWithBaseOpts();
+        }
+        _nasLastPickedHandle = handle;
+        return handle;
+      }
+
       async function ensureNasFolderHandle(mode = 'read', expectedRootName = '', options = {}) {
         if (typeof window.showDirectoryPicker !== 'function') {
           throw new Error('Direct NAS / network folder access requires Chrome or Microsoft Edge on desktop.');
@@ -24705,7 +24755,7 @@
             }
           }
         }
-        const handle = await window.showDirectoryPicker({ mode });
+        const handle = await pickNasDirectory(mode);
         let granted = true;
         if (typeof handle.queryPermission === 'function') {
           let perm = await handle.queryPermission({ mode });
@@ -25945,7 +25995,6 @@
 
         let queuedTargets = [];
         let activeSubfolderPickerId = null;
-        let pickerSeq = 0;
         const subfolderCache = new Map();
 
         const makeQueueKey = (t) => `${t.kind || ''}:${String(t.relRootPath || t.name || '').trim().toLowerCase()}`;
@@ -26229,7 +26278,7 @@
             if (state.phase === 'picking') {
               scanDirBtn.textContent = '⏳ Waiting for folder picker...';
               headline = '⏳ Waiting for Windows/Mac folder chooser...';
-              subtext = 'Click Network → your NAS in the left sidebar (or ↑ Up) to pick your next folder. Tip: to add many NAS folders in 1 second with no popup delay, Ctrl+Click them in regular File Explorer and drag them into the dashed box above.';
+              subtext = 'The folder chooser reopens at your last NAS location (click ↑ Up or your NAS name in the address bar to pick a sibling share).';
             } else if (state.phase === 'classic-picking') {
               scanDirBtn.textContent = '⏳ Waiting for Classic folder picker...';
               headline = '⏳ Classic Folder Picker is opening...';
@@ -26394,6 +26443,7 @@
             const entry = rawDescriptors[i].entry;
             const f = rawDescriptors[i].file;
             if (h && h.kind === 'directory') {
+              _nasLastPickedHandle = h;
               targets.push({ kind: 'handle', handle: h, parentHandle: h, name: h.name || 'NAS' });
             } else if (entry && entry.isDirectory) {
               targets.push({ kind: 'entry', entry, name: entry.name || 'NAS' });
@@ -26462,21 +26512,7 @@
           notifyNasScanListeners();
 
           try {
-            let rootHandle = null;
-            const pickOpts = {
-              mode: 'read',
-              startIn: 'desktop',
-              id: `nas_pick_${(++pickerSeq % 28) + 1}`
-            };
-            try {
-              rootHandle = await window.showDirectoryPicker(pickOpts);
-            } catch (optErr) {
-              if (optErr && (optErr.name === 'TypeError' || optErr.name === 'DataError')) {
-                rootHandle = await window.showDirectoryPicker({ mode: 'read' });
-              } else {
-                throw optErr;
-              }
-            }
+            const rootHandle = await pickNasDirectory('read');
             _nasScanState.active = false;
             _nasScanState.phase = '';
             const folderName = rootHandle.name || 'NAS';
@@ -27581,7 +27617,9 @@
                     ? { mode: permMode, startIn: 'pictures' }
                     : { mode: permMode };
                   try {
-                    const picked = await window.showDirectoryPicker(pickerOpts);
+                    const picked = row.source === 'nas'
+                      ? await pickNasDirectory(permMode)
+                      : await window.showDirectoryPicker(pickerOpts);
                     if (row.sampleRecs.length > 0) {
                       let matched = false;
                       for (let s = 0; s < row.sampleRecs.length; s++) {
