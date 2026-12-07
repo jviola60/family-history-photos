@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import {
   FAL_MODELS,
   getAiSettings,
@@ -29,6 +30,7 @@ if (typeof window !== 'undefined') {
   window.CloudImportHub = CloudHub;
   window.GedcomImporter = GedcomParser;
   window.DriveSyncUtil = DriveSync;
+  window.JSZip = JSZip;
   window.FaceDetectorEngine = createNeuralFaceEngine(window.FaceDetectorEngine || null);
   window.dispatchEvent(new CustomEvent('archival_ai_ready'));
 }

@@ -284,8 +284,14 @@
       display: flex;
       align-items: flex-end;
       justify-content: space-between;
-      gap: 16px;
+      flex-wrap: wrap;
+      gap: 10px 16px;
       margin-bottom: 16px;
+    }
+
+    .title-row > div:first-child {
+      flex: 1 1 280px;
+      min-width: 0;
     }
 
     .title-row h1 {
@@ -392,6 +398,26 @@
       background: #fecaca;
       color: #7f1d1d;
       border-color: #b91c1c;
+    }
+
+    .btn:disabled,
+    .btn[disabled] {
+      opacity: 0.48;
+      cursor: not-allowed;
+      filter: grayscale(0.45);
+      box-shadow: none;
+      pointer-events: none;
+    }
+
+    .btn:focus-visible,
+    .workflow-tab:focus-visible,
+    .segmented button:focus-visible,
+    .nav-item:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid #2563eb;
+      outline-offset: 2px;
     }
 
     .btn-close-prominent {
@@ -542,6 +568,19 @@
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+
+    .stage-coach-banner .pill {
+      white-space: normal;
+      height: auto;
+      min-height: 22px;
+      line-height: 1.3;
+      padding: 3px 10px;
+      max-width: 100%;
+      box-sizing: border-box;
+      text-align: left;
     }
 
     .gather-grid {
@@ -564,6 +603,20 @@
       margin-top: 10px;
     }
 
+    .gather-accounts-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .gather-accounts-grid > div {
+      transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+    }
+
+    .gather-accounts-grid > div:hover {
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+    }
+
     .gather-card,
     .gather-card-compact {
       background: #f8fafc;
@@ -575,11 +628,27 @@
       justify-content: space-between;
       gap: 8px;
       min-width: 0;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
     }
 
-    @media (max-width: 1080px) {
+    .gather-card-compact:hover {
+      border-color: #93c5fd;
+      box-shadow: 0 4px 14px rgba(29, 78, 216, 0.08);
+    }
+
+    @media (max-width: 960px) {
+      .gather-accounts-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 860px) {
       .gather-row-3 {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .gather-row-3 > :last-child:nth-child(odd) {
+        grid-column: 1 / -1;
       }
     }
 
@@ -593,6 +662,15 @@
       .gather-grid,
       .gather-row-3,
       .gather-row-2 {
+        grid-template-columns: 1fr;
+      }
+      .gather-row-3 > :last-child:nth-child(odd) {
+        grid-column: auto;
+      }
+    }
+
+    @media (max-width: 520px) {
+      .gather-accounts-grid {
         grid-template-columns: 1fr;
       }
     }
@@ -690,17 +768,17 @@
 
     th {
       height: 36px;
-      padding: 0 12px;
+      padding: 0 9px;
       text-align: left;
       font-size: 12px;
-      font-weight: 400;
+      font-weight: 500;
       color: var(--muted);
       border-bottom: 1px solid var(--border);
       white-space: nowrap;
     }
 
     td {
-      padding: 9px 12px;
+      padding: 8px 9px;
       border-bottom: 1px solid var(--rule);
       vertical-align: middle;
       font-size: 13px;
@@ -731,8 +809,8 @@
     .plate-cell {
       display: flex;
       align-items: center;
-      gap: 10px;
-      min-width: 190px;
+      gap: 9px;
+      min-width: 155px;
     }
 
     .mini-thumb {
@@ -798,10 +876,12 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+      transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
     }
 
     .specimen:hover {
       border-color: var(--control);
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
     }
 
     .specimen[aria-selected="true"] {
@@ -1508,7 +1588,7 @@
       display: none !important;
     }
 
-    @media (max-width: 1260px) {
+    @media (max-width: 1320px) {
       .topbar-main {
         flex-wrap: wrap;
         row-gap: 6px;
@@ -1516,16 +1596,66 @@
       }
 
       .top-left {
-        flex: 1 1 220px;
+        flex: 1 1 200px;
       }
 
       .top-right {
         flex: 1 1 auto;
         justify-content: flex-end;
+        gap: 5px;
+      }
+
+      .top-right .btn.sm {
+        padding: 0 9px;
+        font-size: 12.5px;
+        height: 31px;
+      }
+
+      .header-controls {
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 100%;
+      }
+
+      .segmented {
+        max-width: 100%;
+      }
+
+      .segmented button {
+        padding: 0 9px;
+        font-size: 12.5px;
+        height: 32px;
+      }
+
+      .table-wrap th,
+      .table-wrap td {
+        padding: 6px 5px;
+        font-size: 11.5px;
+      }
+
+      .plate-cell {
+        min-width: 94px;
+        gap: 5px;
+      }
+
+      .plate-cell .muted {
+        max-width: 62px !important;
+        font-size: 10.5px !important;
+      }
+
+      .mini-thumb {
+        width: 32px;
+        height: 24px;
+      }
+
+      .table-wrap td.n .btn.sm {
+        height: 26px;
+        padding: 0 5px;
+        font-size: 11px;
       }
 
       #btn-top-folder {
-        max-width: 190px;
+        max-width: 175px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -1609,10 +1739,10 @@
       /* Compact, touch-friendly sticky mobile header */
       .topbar {
         height: auto !important;
-        padding: 8px 12px !important;
+        padding: 6px 10px !important;
         display: flex !important;
         flex-direction: column !important;
-        gap: 8px !important;
+        gap: 5px !important;
         position: sticky;
         top: 0;
         z-index: 40;
@@ -1623,37 +1753,54 @@
       .topbar-main {
         width: 100%;
         display: flex !important;
+        flex-wrap: nowrap !important;
         align-items: center !important;
         justify-content: space-between !important;
-        gap: 8px !important;
+        gap: 5px !important;
       }
 
       .topbar .top-left {
         display: flex !important;
         align-items: center !important;
-        gap: 8px !important;
+        gap: 5px !important;
         min-width: 0 !important;
-        flex: 0 1 auto !important;
+        flex: 1 1 auto !important;
       }
 
       .brand-title-mob {
-        font-size: 15px !important;
-        font-weight: 600 !important;
+        font-size: 13.5px !important;
+        font-weight: 700 !important;
         color: var(--text) !important;
         white-space: nowrap !important;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
       }
 
       .topbar .top-right {
         display: flex !important;
+        flex-wrap: nowrap !important;
         align-items: center !important;
-        gap: 5px !important;
+        gap: 4px !important;
         flex: 0 0 auto !important;
         padding-bottom: 0 !important;
         overflow-x: visible !important;
       }
 
+      .topbar .top-right .btn.sm,
+      .topbar .btn.menu-toggle {
+        height: 30px !important;
+        padding: 0 7px !important;
+        font-size: 11.5px !important;
+        gap: 3px !important;
+      }
+
+      .btn-fs-settings-btn {
+        padding: 0 6px !important;
+      }
+
       #fs-auth-label {
-        max-width: 55px;
+        max-width: 72px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -1662,17 +1809,30 @@
       }
 
       .top-search.mob-search-full {
+        flex: 0 0 auto !important;
         width: 100% !important;
         max-width: 100% !important;
+        min-width: 0 !important;
+        height: auto !important;
         position: relative !important;
         margin: 0 !important;
       }
 
+      .top-search.mob-search-full svg {
+        top: 9px !important;
+      }
+
       .top-search.mob-search-full input {
         width: 100% !important;
-        height: 38px !important;
-        font-size: 15px !important;
+        height: 34px !important;
+        font-size: 14px !important;
         padding-left: 32px !important;
+      }
+
+      @media (max-width: 460px) {
+        .mob-wide-title {
+          display: none;
+        }
       }
 
       /* Edge-to-edge work sheet to maximize mobile screen space */
@@ -1690,25 +1850,27 @@
         display: none !important;
       }
 
-      /* Horizontal swipeable KPI stat strip (prevents vertical space waste) */
+      /* Compact 2x2 KPI stat grid on phone (zero horizontal overflow) */
       .kpi-strip {
-        display: flex !important;
-        overflow-x: auto !important;
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
         gap: 8px !important;
-        padding-bottom: 6px !important;
+        padding: 0 !important;
         border: none !important;
         background: transparent !important;
         border-radius: 0 !important;
+        overflow: visible !important;
       }
-      .kpi-strip::-webkit-scrollbar { display: none; }
 
       .kpi {
-        flex: 0 0 auto !important;
-        min-width: 125px !important;
+        min-width: 0 !important;
         border: 1px solid var(--border) !important;
         border-radius: 8px !important;
         background: var(--surface) !important;
         padding: 8px 10px !important;
+      }
+      .kpi + .kpi {
+        border-left: 1px solid var(--border) !important;
       }
       .kpi-label {
         font-size: 11px !important;
@@ -2160,6 +2322,12 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+
+    .sync-card:hover {
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.07);
     }
 
     .sync-card-wide {
@@ -2515,10 +2683,15 @@
       border: none;
       border-left: 1px solid var(--border);
       background: none;
-      padding: 4px 7px;
-      color: var(--muted);
+      padding: 4px 8px;
+      color: #334155;
       border-radius: 0 6px 6px 0;
       cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .btn-fs-settings-btn:hover {
+      background: #e2e8f0;
+      color: #0f172a;
     }
     .mob-search-full {
       width: 100%;
@@ -3143,7 +3316,7 @@
           <button class="btn sm menu-toggle" type="button" id="btn-menu" aria-label="Open navigation menu">
             <span>☰</span><span class="desktop-only menu-label-gap">Menu</span>
           </button>
-          <span class="brand-title brand-title-mob mob-only">Family History Photos</span>
+          <span class="brand-title brand-title-mob mob-only">Family<span class="mob-wide-title"> History</span> Photos</span>
           <div class="top-search desktop-only">
             <span data-icon="search"></span>
             <input type="search" id="search-input" placeholder="Search relatives, places, filenames, FamilySearch IDs..."
@@ -3152,18 +3325,18 @@
         </div>
         <div class="top-right">
           <button class="btn sm primary" type="button" id="btn-top-pick-photos" title="Pick individual photo(s) from your computer or phone">
-            <span data-icon="grid"></span><span>Pick Photo(s)</span>
+            <span data-icon="grid"></span><span class="desktop-only">Pick Photo(s)</span><span class="mob-only">Pick</span>
           </button>
-          <button class="btn sm btn-mob-camera mob-only" type="button" id="btn-mob-camera" title="Take photo or pick from phone gallery">
-            <span>📷 Camera</span>
+          <button class="btn sm btn-mob-camera mob-only" type="button" id="btn-mob-camera" title="Take photo or pick from phone gallery" aria-label="Take photo or pick from camera">
+            <span>📷</span>
           </button>
-          <button class="btn sm btn-top-help" type="button" id="btn-top-help" title="Open Interactive Tutorial &amp; Workflow Guide">
+          <button class="btn sm btn-top-help" type="button" id="btn-top-help" title="Open Interactive Tutorial &amp; Workflow Guide" aria-label="Open Help and Tutorial">
             <span data-icon="book"></span><span class="desktop-only">Help &amp; Tutorial</span>
           </button>
           <button class="btn sm desktop-only" type="button" id="btn-top-folder" title="Scan a local photo folder from your computer">
             <span data-icon="folder"></span><span id="top-folder-label">Folder: Gill_Costello_Archive</span>
           </button>
-          <button class="btn sm" type="button" id="btn-top-clear-demo" title="Clear sample demo prints to load your own photos">
+          <button class="btn sm desktop-only" type="button" id="btn-top-clear-demo" title="Clear sample demo prints to load your own photos">
             ✕ Clear Demo
           </button>
           <div class="fs-auth-group">
@@ -3174,8 +3347,8 @@
               ⚙️
             </button>
           </div>
-          <button class="btn sm" type="button" id="btn-top-fal-ai" style="border-color:rgba(168,85,247,0.45);color:#d8b4fe;font-weight:600;" title="Connect Fal.ai API Key for AI Face Restoration &amp; 4K Clarity">
-            <span style="color:#c084fc;">⚡</span> <span id="top-fal-label">Fal.ai Setup</span>
+          <button class="btn sm" type="button" id="btn-top-fal-ai" style="background:#f5f3ff;border-color:#7c3aed;color:#5b21b6;font-weight:700;" title="Connect Fal.ai API Key for AI Face Restoration &amp; 4K Clarity">
+            <span style="color:#7c3aed;">⚡</span> <span id="top-fal-label">Fal.ai Setup</span>
           </button>
           <button class="btn sm desktop-only" type="button" id="btn-export-zip">Export 4K ZIP</button>
         </div>
@@ -10177,6 +10350,17 @@
         const toggleLabelsBtn = document.getElementById('btn-ft-toggle-labels');
         const personSearchInp = document.getElementById('ft-person-search');
         const pidPickerEl = document.getElementById('ft-pid-picker');
+        const emptyBannerInit = document.getElementById('ft-empty-banner');
+        if (emptyBannerInit) {
+          emptyBannerInit.style.background = 'rgba(56,189,248,0.1)';
+          emptyBannerInit.style.borderColor = 'rgba(56,189,248,0.45)';
+          emptyBannerInit.style.color = '#e0f2fe';
+          emptyBannerInit.innerHTML = 'No face boxes on this photo yet. Click <strong>🔍 Scan Faces</strong> on the left toolbar to auto-detect everyone, or click <strong>➕ Draw Face Box</strong> and drag over any face!';
+        }
+        const hintInit = document.getElementById('ft-stage-hint');
+        if (hintInit) {
+          hintInit.innerHTML = '<span>💡 <strong>Tip:</strong> Click any box to select · Drag box to move · Drag corner to resize · Click <strong>➕ Draw Face Box</strong> to circle anyone missed</span>';
+        }
         if (personSearchInp) {
           personSearchInp.value = '';
           personSearchInp.oninput = () => {
@@ -10321,6 +10505,14 @@
           rescanBtn.onclick = async () => {
             rescanBtn.disabled = true;
             rescanBtn.textContent = '⏳ Scanning...';
+            const emptyBannerBusy = document.getElementById('ft-empty-banner');
+            if (emptyBannerBusy && (!p.faces || p.faces.length === 0)) {
+              emptyBannerBusy.style.display = 'block';
+              emptyBannerBusy.style.background = 'rgba(56,189,248,0.14)';
+              emptyBannerBusy.style.borderColor = 'rgba(56,189,248,0.55)';
+              emptyBannerBusy.style.color = '#e0f2fe';
+              emptyBannerBusy.innerHTML = '⏳ <strong>Scanning photo for faces...</strong> Loading neural detector and inspecting image.';
+            }
             try {
               const scanSrc = (stageImg.complete && stageImg.naturalWidth > 0) ? stageImg : afterSrc(p);
               const { count, recognizedCount } = await scanAndRecognizePhotoFaces(p, scanSrc, true);
@@ -10332,6 +10524,18 @@
                   ? `✨ Detected ${count} face${count > 1 ? 's' : ''} (${recognizedCount} recognized)!`
                   : `✓ Detected ${count} face${count > 1 ? 's' : ''} in photo!`);
               } else {
+                const emptyEl = document.getElementById('ft-empty-banner');
+                if (emptyEl) {
+                  emptyEl.style.display = 'block';
+                  emptyEl.style.background = 'rgba(251,191,36,0.14)';
+                  emptyEl.style.borderColor = 'rgba(251,191,36,0.6)';
+                  emptyEl.style.color = '#fef3c7';
+                  emptyEl.innerHTML = '<strong>0 clear faces auto-detected</strong> on this vintage/low-contrast scan — click <strong>➕ Draw Face Box</strong> on the toolbar and drag across any face, or click <strong>+ Add Box</strong> to drop one manually!';
+                }
+                const hintEl = document.getElementById('ft-stage-hint');
+                if (hintEl) {
+                  hintEl.innerHTML = '<span style="color:#fde68a;">💡 <strong>No automatic faces found:</strong> Click <strong>➕ Draw Face Box</strong> above and drag over any person\'s head to tag them.</span>';
+                }
                 notify('No automatic faces found — click "➕ Draw Face Box" and drag across any face!');
               }
             } catch (err) {
@@ -17832,11 +18036,7 @@
                                   // Step 4 Card 3: Local Exports, ZIP, Citations
                                   const syncZipBtn = host.querySelector('#btn-sync-export-zip');
                                   if (syncZipBtn) {
-                                    syncZipBtn.onclick = () => {
-                                      const topZip = document.getElementById('btn-export-zip');
-                                      if (topZip) topZip.click();
-                                      else notify('Prepared ZIP archive with 4K repairs & embedded EXIF metadata.');
-                                    };
+                                    syncZipBtn.onclick = () => exportPhotosAsZip('standard', syncZipBtn);
                                   }
                                   const syncExpSelBtn = host.querySelector('#btn-sync-export-selected-jpg');
                                   if (syncExpSelBtn && p) {
@@ -17868,13 +18068,13 @@
                                   }
                                   const ancPackBtn = host.querySelector('#btn-ancestry-pack');
                                   if (ancPackBtn) {
-                                    ancPackBtn.onclick = () => notify(`Exported ${active.length} EXIF-tagged 4K JPEGs pre-named for Ancestry.com gallery drop.`);
+                                    ancPackBtn.onclick = () => exportPhotosAsZip('ancestry', ancPackBtn);
                                   }
                                   const ancCiteBtn = host.querySelector('#btn-ancestry-cite');
                                   if (ancCiteBtn) ancCiteBtn.onclick = () => { if (p) copyCitation(p); };
                                   const mhPackBtn = host.querySelector('#btn-mh-pack');
                                   if (mhPackBtn) {
-                                    mhPackBtn.onclick = () => notify(`Exported ${active.length} IPTC/EXIF 4K JPEGs + GEDCOM 5.5.1 media manifest for MyHeritage.`);
+                                    mhPackBtn.onclick = () => exportPhotosAsZip('myheritage', mhPackBtn);
                                   }
                                   const mhOpenBtn = host.querySelector('#btn-mh-open');
                                   if (mhOpenBtn) {
@@ -18005,7 +18205,7 @@
           banner.style.padding = '7px 12px';
           banner.style.marginBottom = '9px';
           banner.innerHTML = mode === 'gather' ? `
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:240px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:0;">
               <span class="pill info" style="font-size:11px;font-weight:800;padding:2px 8px;">STEP 1 OF 4</span>
               <span style="font-size:12.5px;color:#0f172a;font-weight:600;">Only use the boxes for places where you actually keep photos — skip any cloud service, NAS, or family tree you don't use.</span>
               <span style="font-size:12px;color:#1d4ed8;font-weight:600;">(${esc(info.progress)})</span>
@@ -18014,7 +18214,7 @@
               <button type="button" class="btn sm success" id="coach-next-step">${esc(info.nextLabel)}</button>
             </div>
           ` : `
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%;">
               <span class="pill info" style="font-size:12px;font-weight:700;padding:3px 10px;">${esc(info.badge)}</span>
               <span style="font-size:13.5px;color:#1e3a8a;font-weight:600;">${esc(info.progress)}</span>
             </div>
@@ -18027,31 +18227,31 @@
             </div>
           `;
         } else {
-          banner.style.padding = '14px 18px';
+          banner.style.padding = '12px 16px';
           banner.innerHTML = `
-            <div style="flex:1;min-width:260px;">
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
-                <span class="pill info" style="font-size:12px;font-weight:800;padding:3px 10px;letter-spacing:0.02em;">${esc(info.badge)}</span>
-                <span style="font-size:13px;font-weight:600;color:#1e40af;">${esc(info.progress)}</span>
+            <div style="flex:1 1 100%;min-width:0;max-width:100%;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;min-width:0;">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+                  <span class="pill info" style="font-size:12px;font-weight:800;padding:3px 10px;letter-spacing:0.02em;">${esc(info.badge)}</span>
+                  <span style="font-size:13px;font-weight:600;color:#1e40af;">${esc(info.progress)}</span>
+                </div>
+                <button type="button" class="btn sm" id="btn-toggle-coach" title="Minimize this instruction box">Hide Guide</button>
               </div>
-              <div style="font-size:15px;line-height:1.45;color:#0f172a;font-weight:600;">
+              <div style="font-size:14.5px;line-height:1.45;color:#0f172a;font-weight:600;">
                 <strong>What to do:</strong> ${esc(info.what)}
               </div>
-              <div style="font-size:14px;line-height:1.4;color:#334155;margin-top:4px;">
+              <div style="font-size:13.5px;line-height:1.4;color:#334155;margin-top:3px;">
                 <strong>Why:</strong> ${esc(info.why)}
               </div>
             </div>
-            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
-              <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-                <button type="button" class="btn sm" id="btn-toggle-coach" title="Minimize this instruction box">Hide Guide</button>
-                ${(mode === 'catalog' && matchProg && matchProg.totalMatches > 0) ? `<button type="button" class="btn sm success" id="coach-match-review" title="Open PAF / GEDCOM Photo Match Review to inspect and link suggested photo matches">🔗 PAF / GEDCOM Match Review (${matchProg.remainingMatches.toLocaleString()} left)</button>` : ''}
-                ${(mode === 'catalog' && activeCount > 0) ? `<button type="button" class="btn sm accent" id="coach-face-rec" title="Learn faces from already-tagged photos and match unnamed faces across your batch">🧠 Match Faces Across Photos</button>` : ''}
-                ${(mode === 'catalog' && gd && layout !== 'people') ? `<button type="button" class="btn sm" id="coach-open-people" title="Browse all ${gd.peopleList.length.toLocaleString()} relatives and re-link PAF photos from local or Google Drive folders">🌳 People &amp; PAF Re-Link (${gd.peopleList.length.toLocaleString()})</button>` : ''}
-                ${(mode === 'catalog' && p) ? `<button type="button" class="btn sm primary" id="coach-tag-faces">👤 Tag Faces on Selected Photo</button>` : ''}
-                ${info.prevMode ? `<button type="button" class="btn sm" id="coach-prev-step">${esc(info.prevLabel)}</button>` : ''}
-                ${info.nextMode ? `<button type="button" class="btn sm success" id="coach-next-step">${esc(info.nextLabel)}</button>` : ''}
-                ${mode === 'sync' ? `<button type="button" class="btn sm primary" id="coach-all-photos">Back to Step 2: All Photos</button>` : ''}
-              </div>
+            <div style="flex:1 1 100%;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center;padding-top:4px;border-top:1px solid #bfdbfe;">
+              ${(mode === 'catalog' && matchProg && matchProg.totalMatches > 0) ? `<button type="button" class="btn sm success" id="coach-match-review" title="Open PAF / GEDCOM Photo Match Review to inspect and link suggested photo matches">🔗 PAF / GEDCOM Match Review (${matchProg.remainingMatches.toLocaleString()} left)</button>` : ''}
+              ${(mode === 'catalog' && activeCount > 0) ? `<button type="button" class="btn sm accent" id="coach-face-rec" title="Learn faces from already-tagged photos and match unnamed faces across your batch">🧠 Match Faces Across Photos</button>` : ''}
+              ${(mode === 'catalog' && gd && layout !== 'people') ? `<button type="button" class="btn sm" id="coach-open-people" title="Browse all ${gd.peopleList.length.toLocaleString()} relatives and re-link PAF photos from local or Google Drive folders">🌳 People &amp; PAF Re-Link (${gd.peopleList.length.toLocaleString()})</button>` : ''}
+              ${(mode === 'catalog' && p) ? `<button type="button" class="btn sm primary" id="coach-tag-faces">👤 Tag Faces on Selected Photo</button>` : ''}
+              ${info.prevMode ? `<button type="button" class="btn sm" id="coach-prev-step">${esc(info.prevLabel)}</button>` : ''}
+              ${info.nextMode ? `<button type="button" class="btn sm success" id="coach-next-step">${esc(info.nextLabel)}</button>` : ''}
+              ${mode === 'sync' ? `<button type="button" class="btn sm primary" id="coach-all-photos">Back to Step 2: All Photos</button>` : ''}
             </div>
           `;
         }
@@ -18206,7 +18406,7 @@
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <span style="font-size:13.5px;font-weight:800;color:#0f172a;">Connected Accounts <span style="font-size:11.5px;font-weight:500;color:#475569;">— Optional: only sign into services you use. Don't have one? Skip that box.</span></span>
             </div>
-            <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;">
+            <div class="gather-accounts-grid">
               <div style="${acctCardStyle(fsSignedIn)}border-radius:8px;padding:7px 9px;display:flex;flex-direction:column;justify-content:space-between;gap:5px;min-width:0;">
                 <div>
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
@@ -18476,8 +18676,11 @@
             ? window.ArchivalAiBridge.getAiSettings()
             : null;
           const hasKey = Boolean(aiCfg && aiCfg.falApiKey && aiCfg.falApiKey.trim());
-          topFalBtn.style.borderColor = hasKey ? 'rgba(74,222,128,0.55)' : 'rgba(168,85,247,0.45)';
-          topFalBtn.style.color = hasKey ? '#4ade80' : '#d8b4fe';
+          topFalBtn.style.background = hasKey ? '#f0fdf4' : '#f5f3ff';
+          topFalBtn.style.borderColor = hasKey ? '#15803d' : '#7c3aed';
+          topFalBtn.style.color = hasKey ? '#166534' : '#5b21b6';
+          const boltSpan = topFalBtn.querySelector('span');
+          if (boltSpan) boltSpan.style.color = hasKey ? '#15803d' : '#7c3aed';
           topFalLabel.textContent = hasKey ? 'Fal.ai: Connected' : 'Fal.ai Setup';
         }
 
@@ -18517,7 +18720,10 @@
         const chartsDrawerEl = document.getElementById('charts-drawer');
         if (chartsDrawerEl && isPeopleLayout) chartsDrawerEl.hidden = true;
         const titleRowEl = document.querySelector('.title-row');
-        if (titleRowEl) titleRowEl.hidden = isGather;
+        if (titleRowEl) {
+          titleRowEl.hidden = false;
+          titleRowEl.style.marginBottom = isGather ? '8px' : '';
+        }
 
         document.querySelectorAll('[data-layout]').forEach((b) => {
           b.setAttribute('aria-pressed', (isCatalog && b.getAttribute('data-layout') === layout) ? 'true' : 'false');
@@ -18597,6 +18803,173 @@
         mode = 'sync';
         render();
       };
+
+      function openFamilySearchSettingsModal() {
+        const fs = window.FamilySearchClient;
+        const existing = document.getElementById('fs-settings-dialog-backdrop');
+        if (existing) existing.remove();
+
+        const overlay = document.createElement('div');
+        overlay.id = 'fs-settings-dialog-backdrop';
+        overlay.className = 'modal-backdrop';
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,0.58);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
+
+        const currentUri = fs && typeof fs.getRedirectUri === 'function'
+          ? fs.getRedirectUri()
+          : (window.location.origin + window.location.pathname);
+        const defaultPageUri = `${window.location.origin}${window.location.pathname}`;
+        const noSlashUri = defaultPageUri.endsWith('/') && defaultPageUri.length > 1 ? defaultPageUri.slice(0, -1) : defaultPageUri;
+        const withSlashUri = defaultPageUri.endsWith('/') ? defaultPageUri : `${defaultPageUri}/`;
+
+        overlay.innerHTML = `
+          <div role="dialog" aria-modal="true" aria-labelledby="fs-settings-modal-title" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:580px;width:100%;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(15,23,42,0.28);overflow:hidden;">
+            <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;background:#f8fafc;">
+              <div style="display:flex;align-items:center;gap:9px;">
+                <span style="font-size:20px;">🌳</span>
+                <div>
+                  <h2 id="fs-settings-modal-title" style="font-size:16.5px;font-weight:700;margin:0;color:#0f172a;">FamilySearch Beta Connection Settings</h2>
+                  <div class="muted" style="font-size:12px;margin-top:2px;">Manage OAuth2 sign-in status and exact Redirect URI matching</div>
+                </div>
+              </div>
+              <button type="button" class="btn-close-prominent sm" id="fs-set-close">✕ Close</button>
+            </div>
+            <div style="padding:16px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:14px;">
+              <div id="fs-set-status-box" style="padding:11px 13px;border-radius:10px;border:1.5px solid ${fsUser ? '#86efac' : '#cbd5e1'};background:${fsUser ? '#f0fdf4' : '#f8fafc'};display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <div style="font-size:13.5px;font-weight:700;color:${fsUser ? '#166534' : '#0f172a'};">
+                    ${fsUser ? `✓ Connected as ${esc(fsUser.name || 'FamilySearch User')}` : 'Not signed in to FamilySearch Beta'}
+                  </div>
+                  <div style="font-size:12px;color:#475569;margin-top:2px;">
+                    ${fsUser ? `PID: ${esc(fsUser.pid || 'Active Session')}` : 'Sign in only if you want to compare relatives or upload memories.'}
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  ${fsUser
+                    ? `<button type="button" class="btn sm danger" id="fs-set-signout">Sign Out</button>`
+                    : `<button type="button" class="btn sm primary" id="fs-set-signin">Sign In to FamilySearch Beta</button>`}
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:8px;padding:12px 13px;border-radius:10px;border:1px solid var(--border);background:#ffffff;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:13px;font-weight:700;color:#0f172a;">Active OAuth Redirect URI</span>
+                  <button type="button" class="btn sm" id="fs-set-copy-uri">📋 Copy URI</button>
+                </div>
+                <code id="fs-set-uri-preview" style="display:block;padding:8px 10px;border-radius:6px;background:#f1f5f9;border:1px solid #cbd5e1;font-size:12px;word-break:break-all;color:#0f172a;">${esc(currentUri)}</code>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn sm" id="fs-set-noslash">No Slash</button>
+                  <button type="button" class="btn sm" id="fs-set-slash">With Slash (/)</button>
+                  <button type="button" class="btn sm" id="fs-set-reset-current">Reset to Current URL</button>
+                </div>
+                <div style="margin-top:4px;">
+                  <label for="fs-set-custom-uri" style="display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:4px;">Custom Redirect URI (optional override)</label>
+                  <div style="display:flex;gap:6px;">
+                    <input type="url" id="fs-set-custom-uri" value="${esc(currentUri)}" placeholder="https://..." style="flex:1;min-width:0;padding:7px 10px;border:1px solid var(--control);border-radius:6px;font-size:12.5px;font-family:monospace;">
+                    <button type="button" class="btn sm primary" id="fs-set-apply-uri">Apply</button>
+                  </div>
+                </div>
+              </div>
+
+              <div style="font-size:12px;color:#475569;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 12px;line-height:1.45;">
+                FamilySearch requires the Redirect URI to match your Developer App configuration character-for-character (including trailing <code>/</code>).
+                ${fs && typeof fs.showConnectionDialog === 'function' ? `<div style="margin-top:6px;"><button type="button" class="btn sm" id="fs-set-advanced">Advanced AppKey / Client ID...</button></div>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+
+        document.body.appendChild(overlay);
+        const closeModal = () => {
+          if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        };
+        overlay.querySelector('#fs-set-close').onclick = closeModal;
+        attachSafeBackdropClose(overlay, closeModal);
+
+        const uriPreview = overlay.querySelector('#fs-set-uri-preview');
+        const customInput = overlay.querySelector('#fs-set-custom-uri');
+        const applyUri = (target) => {
+          const clean = String(target || '').trim();
+          if (!clean) return;
+          if (fs && typeof fs.setRedirectUri === 'function') fs.setRedirectUri(clean);
+          if (uriPreview) uriPreview.textContent = clean;
+          if (customInput) customInput.value = clean;
+          notify(`FamilySearch Redirect URI set to: ${clean}`);
+          if (mode === 'sync') render();
+        };
+
+        overlay.querySelector('#fs-set-copy-uri').onclick = () => {
+          const val = (uriPreview ? uriPreview.textContent : currentUri).trim();
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(val).catch(() => {});
+          }
+          notify('Copied FamilySearch Redirect URI to clipboard.');
+        };
+        overlay.querySelector('#fs-set-noslash').onclick = () => {
+          const cur = (uriPreview ? uriPreview.textContent : currentUri).trim();
+          const base = cur || noSlashUri;
+          applyUri(base.endsWith('/') && base.length > 1 ? base.slice(0, -1) : base);
+        };
+        overlay.querySelector('#fs-set-slash').onclick = () => {
+          const cur = (uriPreview ? uriPreview.textContent : currentUri).trim();
+          const base = cur || withSlashUri;
+          applyUri(base.endsWith('/') ? base : `${base}/`);
+        };
+        overlay.querySelector('#fs-set-reset-current').onclick = () => {
+          if (fs && typeof fs.setRedirectUri === 'function') fs.setRedirectUri('');
+          const fresh = fs && typeof fs.getRedirectUri === 'function' ? fs.getRedirectUri() : defaultPageUri;
+          if (uriPreview) uriPreview.textContent = fresh;
+          if (customInput) customInput.value = fresh;
+          notify(`Reset FamilySearch Redirect URI to ${fresh}`);
+          if (mode === 'sync') render();
+        };
+        overlay.querySelector('#fs-set-apply-uri').onclick = () => {
+          if (customInput && customInput.value.trim()) applyUri(customInput.value);
+        };
+
+        const signInBtn = overlay.querySelector('#fs-set-signin');
+        if (signInBtn) {
+          signInBtn.onclick = () => {
+            closeModal();
+            signInFamilySearch();
+          };
+        }
+        const signOutBtn = overlay.querySelector('#fs-set-signout');
+        if (signOutBtn) {
+          signOutBtn.onclick = () => {
+            if (fs && typeof fs.clearToken === 'function') fs.clearToken();
+            fsUser = null;
+            notify('Signed out of FamilySearch.');
+            closeModal();
+            render();
+          };
+        }
+        const advBtn = overlay.querySelector('#fs-set-advanced');
+        if (advBtn && fs && typeof fs.showConnectionDialog === 'function') {
+          advBtn.onclick = () => {
+            closeModal();
+            fs.showConnectionDialog();
+          };
+        }
+      }
+
+      const topFsSettingsBtn = document.getElementById('btn-fs-settings');
+      if (topFsSettingsBtn) topFsSettingsBtn.onclick = openFamilySearchSettingsModal;
+
+      let _lastMobileBp = window.innerWidth <= 768;
+      window.addEventListener('resize', () => {
+        const nowMob = window.innerWidth <= 768;
+        if (nowMob !== _lastMobileBp) {
+          _lastMobileBp = nowMob;
+          const authLabel = document.getElementById('fs-auth-label');
+          if (authLabel) {
+            if (nowMob) {
+              authLabel.textContent = fsUser ? (fsUser.name?.split(' ')[0] || 'FS') : 'FS';
+            } else {
+              authLabel.textContent = fsUser ? `FamilySearch: ${fsUser.name}` : 'Sign in: FamilySearch';
+            }
+          }
+        }
+      });
       document.getElementById('btn-back-catalog').onclick = () => {
         const cur = currentPhoto();
         if (cur && cur.edits && cur.edits.length > 0) saveItemMetadata(cur);
@@ -19008,6 +19381,29 @@
       });
 
       window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          const ftModal = document.getElementById('face-tagger-modal');
+          if (ftModal && !ftModal.hidden) {
+            const ftClose = document.getElementById('btn-ft-close');
+            if (ftClose) ftClose.click();
+            return;
+          }
+          const falModal = document.getElementById('fal-ai-modal');
+          if (falModal && !falModal.hidden) {
+            closeFalAiModal();
+            return;
+          }
+          const fsSuccessModal = document.getElementById('fs-success-modal');
+          if (fsSuccessModal && !fsSuccessModal.hidden) {
+            fsSuccessModal.hidden = true;
+            return;
+          }
+          const insp = document.getElementById('catalog-inspector');
+          if (insp && insp.classList.contains('mobile-open')) {
+            closeMobileInspector();
+            return;
+          }
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
           if (mode === 'lab') {
             const p = currentPhoto();
@@ -20262,8 +20658,135 @@
       const topClearDemoBtn = document.getElementById('btn-top-clear-demo');
       if (topClearDemoBtn) topClearDemoBtn.onclick = handleToggleDemo;
 
+      async function exportPhotosAsZip(packType = 'standard', triggerBtn = null) {
+        const active = items.filter((x) => x && !x.inReview);
+        if (!active.length) {
+          notify('No active photos in the album to export.');
+          return;
+        }
+        const ZipLib = window.JSZip;
+        if (!ZipLib) {
+          notify('ZIP packager is still initializing — please try again in a second.');
+          return;
+        }
+
+        const origLabel = triggerBtn ? triggerBtn.textContent : '';
+        if (triggerBtn) {
+          triggerBtn.disabled = true;
+          triggerBtn.textContent = `Packaging 0/${active.length}...`;
+        }
+
+        try {
+          const zip = new ZipLib();
+          const usedNames = new Set();
+          const manifestRows = [];
+          const citationLines = [
+            `Family History Photos Archive Export (${new Date().toISOString().slice(0, 10)})`,
+            `Pack: ${packType.toUpperCase()} · ${active.length} photo(s)`,
+            '='.repeat(64),
+            ''
+          ];
+          const gedMediaLines = [
+            '0 HEAD',
+            '1 SOUR FamilyHistoryPhotos',
+            '1 GEDC',
+            '2 VERS 5.5.1',
+            '2 FORM LINEAGE-LINKED',
+            '1 CHAR UTF-8'
+          ];
+
+          for (let i = 0; i < active.length; i++) {
+            const item = active[i];
+            if (triggerBtn) triggerBtn.textContent = `Packaging ${i + 1}/${active.length}...`;
+
+            let outName = formatExportFilename(item);
+            if (usedNames.has(outName.toLowerCase())) {
+              const dot = outName.lastIndexOf('.');
+              const base = dot > 0 ? outName.slice(0, dot) : outName;
+              const ext = dot > 0 ? outName.slice(dot) : '.jpg';
+              outName = `${base}_${item.id}${ext}`;
+            }
+            usedNames.add(outName.toLowerCase());
+
+            let blob = null;
+            if (window.JpegMetadataWriter && typeof window.JpegMetadataWriter.getJpegBlobWithMetadata === 'function') {
+              try {
+                blob = await window.JpegMetadataWriter.getJpegBlobWithMetadata(item, item);
+              } catch (_) {}
+            }
+            if (!blob) {
+              const resp = await fetch(afterSrc(item));
+              blob = await resp.blob();
+            }
+
+            zip.file(`photos/${outName}`, blob);
+
+            const peopleList = Array.isArray(item.people)
+              ? item.people.map((pr) => (typeof pr === 'string' ? { name: pr } : pr)).filter((pr) => pr && pr.name)
+              : [];
+            manifestRows.push({
+              id: item.id,
+              exportFilename: `photos/${outName}`,
+              title: item.title || '',
+              isoDate: item.isoDate || '',
+              place: item.place || '',
+              branch: item.branch || '',
+              width: item.width || 0,
+              height: item.height || 0,
+              restored4k: Boolean(item.restored4k),
+              people: peopleList,
+              story: item.story || ''
+            });
+            citationLines.push(`[${item.id}] ${outName}`);
+            citationLines.push(`  Citation: ${formatCitation(item)}`);
+            citationLines.push('');
+
+            if (packType === 'myheritage') {
+              const objeId = `@M${i + 1}@`;
+              gedMediaLines.push(`0 ${objeId} OBJE`);
+              gedMediaLines.push(`1 FILE photos/${outName}`);
+              gedMediaLines.push('2 FORM jpg');
+              if (item.title) gedMediaLines.push(`2 TITL ${item.title}`);
+              if (item.story) gedMediaLines.push(`1 NOTE ${item.story.replace(/\r?\n+/g, ' ')}`);
+            }
+          }
+
+          zip.file('CATALOG_AND_CITATIONS.txt', citationLines.join('\n'));
+          zip.file('catalog-manifest.json', JSON.stringify(manifestRows, null, 2));
+          if (packType === 'myheritage') {
+            gedMediaLines.push('0 TRLR');
+            zip.file('myheritage-media-manifest.ged', gedMediaLines.join('\n'));
+          }
+
+          if (triggerBtn) triggerBtn.textContent = 'Compressing ZIP...';
+          const zipBlob = await zip.generateAsync({ type: 'blob' });
+          const zipName = packType === 'ancestry'
+            ? 'Ancestry_EXIF_4K_Pack.zip'
+            : (packType === 'myheritage'
+                ? 'MyHeritage_IPTC_4K_Pack.zip'
+                : 'Family_History_Photos_4K_Archive.zip');
+
+          const url = URL.createObjectURL(zipBlob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = zipName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          notify(`✓ Downloaded ${zipName} (${active.length} photo${active.length === 1 ? '' : 's'} with EXIF/IPTC metadata)!`);
+        } catch (err) {
+          notify(`ZIP export failed: ${err && err.message ? err.message : 'Unknown error'}`);
+        } finally {
+          if (triggerBtn) {
+            triggerBtn.disabled = false;
+            triggerBtn.textContent = origLabel;
+          }
+        }
+      }
+
       document.getElementById('btn-export-zip').onclick = () => {
-        notify('Prepared ZIP archive with 4K repairs & embedded EXIF metadata.');
+        exportPhotosAsZip('standard', document.getElementById('btn-export-zip'));
       };
 
       /* Mobile Responsiveness Helpers & Event Listeners */
@@ -20272,12 +20795,19 @@
       }
 
       function openMobileInspector() {
+        const secCatalog = document.getElementById('section-catalog');
+        if (mode !== 'catalog' || (secCatalog && secCatalog.hidden)) {
+          commitInspectorInputs(currentPhoto(), false);
+          mode = 'catalog';
+          if (layout === 'people') layout = 'sheet';
+          render();
+        }
         const insp = document.getElementById('catalog-inspector');
         const bdrop = document.getElementById('inspector-backdrop');
-        if (insp) {
-          insp.classList.add('mobile-open');
-          insp.scrollTop = 0;
-        }
+        if (!insp || (secCatalog && secCatalog.hidden)) return;
+        renderInspector();
+        insp.classList.add('mobile-open');
+        insp.scrollTop = 0;
         if (bdrop) bdrop.classList.add('open');
         document.body.classList.add('mob-modal-open');
         updateMobileNav('inspect');
@@ -20289,9 +20819,10 @@
         if (insp) insp.classList.remove('mobile-open');
         if (bdrop) bdrop.classList.remove('open');
         document.body.classList.remove('mob-modal-open');
-        if (mode === 'catalog') {
-          updateMobileNav(layout === 'map' ? 'map' : 'photos');
-        }
+        if (mode === 'lab') updateMobileNav('lab');
+        else if (mode === 'sync') updateMobileNav('sync');
+        else if (mode === 'catalog') updateMobileNav(layout === 'map' ? 'map' : 'photos');
+        else updateMobileNav('photos');
       }
 
       function updateMobileNav(activeTab) {
@@ -24120,11 +24651,29 @@
       function attachSafeBackdropClose(overlay, onClose) {
         if (!overlay || typeof onClose !== 'function') return;
         let startedOnBackdrop = false;
+        const onKeyDown = (e) => {
+          if (e.key !== 'Escape') return;
+          if (!overlay.isConnected) {
+            document.removeEventListener('keydown', onKeyDown);
+            return;
+          }
+          if (overlay.hidden || getComputedStyle(overlay).display === 'none') return;
+          const visibleBackdrops = Array.from(document.querySelectorAll('.modal-backdrop'))
+            .filter((el) => el.isConnected && !el.hidden && getComputedStyle(el).display !== 'none');
+          if (visibleBackdrops.length > 0 && visibleBackdrops[visibleBackdrops.length - 1] !== overlay) return;
+          e.preventDefault();
+          cleanupAndClose();
+        };
+        const cleanupAndClose = () => {
+          document.removeEventListener('keydown', onKeyDown);
+          onClose();
+        };
+        document.addEventListener('keydown', onKeyDown);
         overlay.addEventListener('mousedown', (e) => {
           startedOnBackdrop = (e.target === overlay);
         });
         overlay.addEventListener('click', (e) => {
-          if (startedOnBackdrop && e.target === overlay) onClose();
+          if (startedOnBackdrop && e.target === overlay) cleanupAndClose();
           startedOnBackdrop = false;
         });
       }
@@ -24362,12 +24911,16 @@
       }
 
       async function scanSingleNasDirHandle(rootHandle, foundOut, scanOpts = {}) {
-        _nasRootDirHandle = rootHandle;
+        if (scanOpts.parentHandle) {
+          await saveNasRootHandleToDb(scanOpts.parentHandle);
+        }
+        _nasRootDirHandle = scanOpts.parentHandle || rootHandle;
         await saveNasRootHandleToDb(rootHandle);
         const rootName = rootHandle.name || 'NAS';
+        const relRoot = String(scanOpts.relRootPath || rootName).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || rootName;
         const skipTinyIcons = scanOpts.skipTinyIcons !== false;
         const onCheckpoint = typeof scanOpts.onCheckpoint === 'function' ? scanOpts.onCheckpoint : null;
-        const queue = [{ dir: rootHandle, parentDir: null, dirName: rootName, relPath: rootName, depth: 0 }];
+        const queue = [{ dir: rootHandle, parentDir: null, dirName: rootName, relPath: relRoot, depth: 0 }];
         let lastUiAt = 0;
         let activeWorkers = 0;
         let checkpointBusy = false;
@@ -24876,7 +25429,35 @@
             notifyNasScanListeners();
 
             if (tgt.kind === 'handle' && tgt.handle) {
-              await scanSingleNasDirHandle(tgt.handle, found, scanOpts);
+              await scanSingleNasDirHandle(tgt.handle, found, {
+                ...scanOpts,
+                parentHandle: tgt.parentHandle || null,
+                relRootPath: tgt.relRootPath || ''
+              });
+            } else if (tgt.kind === 'classicFiles' && Array.isArray(tgt.files)) {
+              const fallbackRoot = tgt.relRootPath || tgt.name || nasLabel;
+              for (let fi = 0; fi < tgt.files.length && !_nasScanState.stopRequested; fi++) {
+                const f = tgt.files[fi];
+                if (!f) continue;
+                const rel = String(f.webkitRelativePath || `${fallbackRoot}/${f.name}`).replace(/\\/g, '/');
+                const dirOnly = rel.includes('/') ? rel.replace(/\/[^/]+$/, '') : fallbackRoot;
+                found.push({
+                  source: 'nas',
+                  id: `nas:${rel}`,
+                  name: f.name,
+                  path: dirOnly,
+                  webkitRelativePath: rel,
+                  size: f.size || 0,
+                  lastModified: f.lastModified || 0,
+                  type: f.type || 'image/jpeg',
+                  fileObj: f
+                });
+                _nasScanState.photosFound = found.length;
+                if (fi % 500 === 499) {
+                  notifyNasScanListeners();
+                  await yieldEventLoop();
+                }
+              }
             } else if (tgt.kind === 'entry' && tgt.entry) {
               await scanSingleWebkitDirEntry(tgt.entry, found, scanOpts);
             } else if (tgt.kind === 'fileHandle' && tgt.handle) {
@@ -25038,8 +25619,10 @@
                 <div style="font-size:12px;color:#475569;margin-top:3px;">Open <code>\\\\QNAP-viola</code> in File Explorer, select multiple folders at once (Ctrl+Click), and drop them here — works even if the Windows folder picker is busy!</div>
               </div>
 
+              <div id="nas-queue-box" style="padding:10px 12px;border-radius:10px;background:#eff6ff;border:1.5px solid #93c5fd;display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:#0f172a;"></div>
+
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                <button type="button" class="btn primary" id="btn-nas-scan-dir" style="flex:1;min-width:220px;">${curNas.length > 0 ? '➕ Add Another NAS Share Folder' : '🖥️ Pick NAS Share Folder (Recommended)'}</button>
+                <button type="button" class="btn primary" id="btn-nas-scan-dir" style="flex:1;min-width:220px;">➕ Pick NAS Folder(s) to Add</button>
                 <button type="button" class="btn" id="btn-nas-scan-classic" title="Use classic folder chooser if Windows blocks direct UNC path selection or says a picker is already active">📂 Classic Folder Picker</button>
                 <button type="button" class="btn success" id="btn-nas-done" ${curNas.length > 0 ? '' : 'hidden'}>✓ Done — Back to Step 1</button>
               </div>
@@ -25073,6 +25656,7 @@
         const statusEl = overlay.querySelector('#nas-scan-status');
         const liveProgressEl = overlay.querySelector('#nas-live-progress');
         const sharesBox = overlay.querySelector('#nas-shares-box');
+        const queueBox = overlay.querySelector('#nas-queue-box');
         const dropZone = overlay.querySelector('#nas-drop-zone');
         const doneBtn = overlay.querySelector('#btn-nas-done');
         const scanDirBtn = overlay.querySelector('#btn-nas-scan-dir');
@@ -25200,9 +25784,276 @@
           if (rlBtn) rlBtn.onclick = () => window.location.reload();
         };
 
+        let queuedTargets = [];
+        let activeSubfolderPickerId = null;
+        const subfolderCache = new Map();
+
+        const makeQueueKey = (t) => `${t.kind || ''}:${String(t.relRootPath || t.name || '').trim().toLowerCase()}`;
+        const addTargetsToQueue = (list) => {
+          let added = 0;
+          const existingKeys = new Set(queuedTargets.map(makeQueueKey));
+          for (let i = 0; i < list.length; i++) {
+            const item = list[i];
+            if (!item) continue;
+            const k = makeQueueKey(item);
+            if (existingKeys.has(k)) continue;
+            existingKeys.add(k);
+            queuedTargets.push({
+              ...item,
+              id: `nq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+            });
+            added++;
+          }
+          return added;
+        };
+
+        const runQueuedImport = async () => {
+          if (_nasScanState.active || queuedTargets.length === 0) return;
+          const batch = queuedTargets.slice();
+          const nasLbl = (labelInput.value || '').trim() || 'NAS';
+          const shouldMerge = mergeChk ? mergeChk.checked : true;
+          const filterOpts = getNasFilterOpts();
+          await runNasBatchScan(batch, { nasLabel: nasLbl, shouldMerge, ...filterOpts });
+          if (!_nasScanState.lastError) {
+            queuedTargets = [];
+            activeSubfolderPickerId = null;
+            renderQueueBox();
+          }
+        };
+
+        const renderQueueBox = () => {
+          if (!queueBox) return;
+          const isBusy = Boolean(_nasScanState.active);
+          if (queuedTargets.length === 0) {
+            queueBox.style.background = '#f8fafc';
+            queueBox.style.borderColor = '#cbd5e1';
+            queueBox.innerHTML = `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span style="color:#334155;"><strong>Multi-Folder Import Queue:</strong> Add as many NAS folders as you want using <strong>Pick NAS Folder(s) to Add</strong>, <strong>Classic Folder Picker</strong>, or <strong>Drag &amp; Drop</strong> — then pick subfolders if needed and import all at once!</span>
+              </div>
+            `;
+            return;
+          }
+
+          queueBox.style.background = '#eff6ff';
+          queueBox.style.borderColor = '#60a5fa';
+          const rowsHtml = queuedTargets.map((tgt) => {
+            const badge = tgt.badge || (tgt.kind === 'handle' ? 'Folder' : (tgt.kind === 'classicFiles' ? (tgt.metaLabel || 'Classic') : 'Dropped'));
+            const canPickSubs = tgt.kind === 'handle' && tgt.handle;
+            const isSubOpen = activeSubfolderPickerId === tgt.id;
+            const subData = isSubOpen ? subfolderCache.get(tgt.id) : null;
+            let subHtml = '';
+            if (isSubOpen) {
+              if (!subData || subData.loading) {
+                subHtml = `<div style="padding:8px 10px;background:#ffffff;border:1px solid #bfdbfe;border-radius:6px;margin-top:6px;font-size:12px;color:#1e40af;">⏳ Reading subfolders inside ${esc(tgt.name)}...</div>`;
+              } else if (subData.error) {
+                subHtml = `<div style="padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;margin-top:6px;font-size:12px;color:#b91c1c;">Could not read subfolders: ${esc(subData.error)}</div>`;
+              } else if (subData.items.length === 0) {
+                subHtml = `<div style="padding:8px 10px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;margin-top:6px;font-size:12px;color:#475569;">No subfolders found inside <strong>${esc(tgt.name)}</strong> (photos here will still be scanned).</div>`;
+              } else {
+                const qFilter = String(subData.filter || '').trim().toLowerCase();
+                const visibleSubs = qFilter
+                  ? subData.items.filter((s) => s.name.toLowerCase().includes(qFilter))
+                  : subData.items;
+                const checkedCount = subData.items.filter((s) => s.checked).length;
+                subHtml = `
+                  <div style="padding:9px 10px;background:#ffffff;border:1.5px solid #93c5fd;border-radius:8px;margin-top:6px;display:flex;flex-direction:column;gap:7px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                      <span style="font-size:12px;font-weight:700;color:#1e3a8a;">Check subfolders to import from "${esc(tgt.name)}" (${checkedCount}/${subData.items.length} selected):</span>
+                      <div style="display:flex;gap:5px;">
+                        <button type="button" class="btn sm" data-sub-all="${esc(tgt.id)}" style="height:24px;font-size:11px;padding:0 7px;">Select All</button>
+                        <button type="button" class="btn sm" data-sub-none="${esc(tgt.id)}" style="height:24px;font-size:11px;padding:0 7px;">Select None</button>
+                      </div>
+                    </div>
+                    ${subData.items.length > 6 ? `<input type="search" data-sub-filter="${esc(tgt.id)}" value="${esc(subData.filter || '')}" placeholder="Filter ${subData.items.length} subfolders..." style="width:100%;padding:4px 8px;border:1px solid var(--control);border-radius:5px;font-size:12px;">` : ''}
+                    <div style="max-height:150px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:4px;">
+                      ${visibleSubs.map((s) => `
+                        <label style="display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:5px;background:${s.checked ? '#eff6ff' : '#f8fafc'};border:1px solid ${s.checked ? '#93c5fd' : '#e2e8f0'};font-size:12px;cursor:pointer;min-width:0;">
+                          <input type="checkbox" data-sub-chk="${esc(tgt.id)}" data-sub-name="${esc(s.name)}" ${s.checked ? 'checked' : ''} style="accent-color:#1d4ed8;flex-shrink:0;">
+                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(s.name)}">📁 ${esc(s.name)}</span>
+                        </label>
+                      `).join('')}
+                    </div>
+                    <div style="display:flex;justify-content:flex-end;gap:6px;">
+                      <button type="button" class="btn sm" data-sub-cancel="${esc(tgt.id)}" style="height:27px;font-size:11.5px;">Cancel</button>
+                      <button type="button" class="btn sm success" data-sub-apply="${esc(tgt.id)}" ${checkedCount === 0 ? 'disabled' : ''} style="height:27px;font-size:11.5px;">✓ Use ${checkedCount} Checked Subfolder${checkedCount === 1 ? '' : 's'}</button>
+                    </div>
+                  </div>
+                `;
+              }
+            }
+
+            return `
+              <div style="background:#ffffff;border:1px solid #bfdbfe;border-radius:8px;padding:7px 9px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1;">
+                    <span>📁</span>
+                    <span style="font-weight:700;color:#0f172a;word-break:break-word;">${esc(tgt.relRootPath || tgt.name)}</span>
+                    <span class="pill info" style="font-size:10.5px;height:18px;">${esc(badge)}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                    ${canPickSubs ? `<button type="button" class="btn sm" data-q-subs="${esc(tgt.id)}" ${isBusy ? 'disabled' : ''} style="height:26px;font-size:11.5px;padding:0 8px;">${isSubOpen ? '▲ Hide Subfolders' : '📂 Pick Subfolders…'}</button>` : ''}
+                    <button type="button" class="btn sm danger" data-q-rm="${esc(tgt.id)}" ${isBusy ? 'disabled' : ''} title="Remove from queue" style="height:26px;padding:0 8px;">×</button>
+                  </div>
+                </div>
+                ${subHtml}
+              </div>
+            `;
+          }).join('');
+
+          queueBox.innerHTML = `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong style="color:#1e3a8a;">Selected NAS Folders Ready to Import (${queuedTargets.length})</strong>
+              <button type="button" class="btn sm" id="btn-nas-q-clear" ${isBusy ? 'disabled' : ''} style="height:26px;font-size:11.5px;">Clear Queue</button>
+            </div>
+            <div style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">${rowsHtml}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn sm" id="btn-nas-q-add-more" ${isBusy ? 'disabled' : ''}>➕ Add Another NAS Folder</button>
+              <button type="button" class="btn success" id="btn-nas-q-import" ${isBusy ? 'disabled' : ''} style="flex:1;min-width:210px;">🚀 Scan &amp; Import All ${queuedTargets.length} Folder${queuedTargets.length === 1 ? '' : 's'}</button>
+            </div>
+          `;
+
+          const clearQBtn = queueBox.querySelector('#btn-nas-q-clear');
+          if (clearQBtn) {
+            clearQBtn.onclick = () => {
+              queuedTargets = [];
+              activeSubfolderPickerId = null;
+              renderQueueBox();
+              syncModalUi(_nasScanState);
+            };
+          }
+          const addMoreBtn = queueBox.querySelector('#btn-nas-q-add-more');
+          if (addMoreBtn) addMoreBtn.onclick = () => scanDirBtn.click();
+          const importQBtn = queueBox.querySelector('#btn-nas-q-import');
+          if (importQBtn) importQBtn.onclick = runQueuedImport;
+
+          queueBox.querySelectorAll('[data-q-rm]').forEach((btn) => {
+            btn.onclick = () => {
+              const id = btn.getAttribute('data-q-rm');
+              queuedTargets = queuedTargets.filter((t) => t.id !== id);
+              if (activeSubfolderPickerId === id) activeSubfolderPickerId = null;
+              renderQueueBox();
+              syncModalUi(_nasScanState);
+            };
+          });
+
+          queueBox.querySelectorAll('[data-q-subs]').forEach((btn) => {
+            btn.onclick = async () => {
+              const id = btn.getAttribute('data-q-subs');
+              if (activeSubfolderPickerId === id) {
+                activeSubfolderPickerId = null;
+                renderQueueBox();
+                return;
+              }
+              activeSubfolderPickerId = id;
+              const tgt = queuedTargets.find((t) => t.id === id);
+              if (!tgt || !tgt.handle) return;
+              if (!subfolderCache.has(id)) {
+                subfolderCache.set(id, { loading: true, items: [], filter: '', error: '' });
+                renderQueueBox();
+                try {
+                  const filterOpts = getNasFilterOpts();
+                  const customExcludes = buildCustomExcludeSet(filterOpts.customExcludeText);
+                  const folderFilterOpts = {
+                    skipSnapshotsAndJunk: filterOpts.skipSnapshotsAndJunk,
+                    customExcludes
+                  };
+                  const subs = [];
+                  for await (const [entryName, entryHandle] of tgt.handle.entries()) {
+                    if (entryHandle && entryHandle.kind === 'directory') {
+                      if (shouldSkipNasFolderName(entryName, folderFilterOpts)) continue;
+                      subs.push({ name: entryName, handle: entryHandle, checked: true });
+                    }
+                  }
+                  subs.sort((a, b) => a.name.localeCompare(b.name));
+                  subfolderCache.set(id, { loading: false, items: subs, filter: '', error: '' });
+                } catch (err) {
+                  subfolderCache.set(id, { loading: false, items: [], filter: '', error: (err && err.message) ? err.message : 'Permission denied' });
+                }
+              }
+              renderQueueBox();
+            };
+          });
+
+          queueBox.querySelectorAll('[data-sub-all]').forEach((btn) => {
+            btn.onclick = () => {
+              const id = btn.getAttribute('data-sub-all');
+              const data = subfolderCache.get(id);
+              if (data && data.items) data.items.forEach((s) => { s.checked = true; });
+              renderQueueBox();
+            };
+          });
+          queueBox.querySelectorAll('[data-sub-none]').forEach((btn) => {
+            btn.onclick = () => {
+              const id = btn.getAttribute('data-sub-none');
+              const data = subfolderCache.get(id);
+              if (data && data.items) data.items.forEach((s) => { s.checked = false; });
+              renderQueueBox();
+            };
+          });
+          queueBox.querySelectorAll('[data-sub-filter]').forEach((inp) => {
+            inp.oninput = () => {
+              const id = inp.getAttribute('data-sub-filter');
+              const data = subfolderCache.get(id);
+              if (data) data.filter = inp.value;
+              const pos = inp.selectionStart;
+              renderQueueBox();
+              const fresh = queueBox.querySelector(`[data-sub-filter="${CSS.escape(id)}"]`);
+              if (fresh) {
+                fresh.focus();
+                try { fresh.setSelectionRange(pos, pos); } catch (_) {}
+              }
+            };
+          });
+          queueBox.querySelectorAll('[data-sub-chk]').forEach((chk) => {
+            chk.onchange = () => {
+              const id = chk.getAttribute('data-sub-chk');
+              const nm = chk.getAttribute('data-sub-name');
+              const data = subfolderCache.get(id);
+              const hit = data && data.items ? data.items.find((s) => s.name === nm) : null;
+              if (hit) hit.checked = chk.checked;
+              renderQueueBox();
+            };
+          });
+          queueBox.querySelectorAll('[data-sub-cancel]').forEach((btn) => {
+            btn.onclick = () => {
+              activeSubfolderPickerId = null;
+              renderQueueBox();
+            };
+          });
+          queueBox.querySelectorAll('[data-sub-apply]').forEach((btn) => {
+            btn.onclick = () => {
+              const id = btn.getAttribute('data-sub-apply');
+              const idx = queuedTargets.findIndex((t) => t.id === id);
+              const data = subfolderCache.get(id);
+              if (idx === -1 || !data || !data.items) return;
+              const parentTgt = queuedTargets[idx];
+              const chosen = data.items.filter((s) => s.checked);
+              if (!chosen.length) return;
+              const baseRel = String(parentTgt.relRootPath || parentTgt.name || 'NAS').replace(/\/+$/, '');
+              const rootPermHandle = parentTgt.parentHandle || parentTgt.handle;
+              const replacement = chosen.map((s) => ({
+                id: `nq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                kind: 'handle',
+                handle: s.handle,
+                parentHandle: rootPermHandle,
+                relRootPath: `${baseRel}/${s.name}`,
+                name: `${baseRel}/${s.name}`,
+                badge: 'Subfolder'
+              }));
+              queuedTargets.splice(idx, 1, ...replacement);
+              activeSubfolderPickerId = null;
+              _nasScanState.lastMessage = `<span style="color:#15803d;font-weight:600;">✓ Replaced "${esc(parentTgt.name)}" with ${replacement.length} selected subfolder${replacement.length === 1 ? '' : 's'}.</span> Add more folders or click <strong>🚀 Scan &amp; Import</strong>.`;
+              renderQueueBox();
+              syncModalUi(_nasScanState);
+            };
+          });
+        };
+
         const syncModalUi = (state) => {
           const list = Array.isArray(photoLibraryIndex.nas) ? photoLibraryIndex.nas : [];
           renderSharesBox();
+          renderQueueBox();
           doneBtn.hidden = list.length === 0;
 
           if (state.active) {
@@ -25283,7 +26134,9 @@
             scanClassicBtn.disabled = false;
             dropZone.style.opacity = '';
             dropZone.style.pointerEvents = '';
-            scanDirBtn.textContent = list.length > 0 ? '➕ Add Another NAS Share Folder' : '🖥️ Pick NAS Share Folder (Recommended)';
+            scanDirBtn.textContent = queuedTargets.length > 0
+              ? '➕ Add Another NAS Folder'
+              : (list.length > 0 ? '➕ Pick More NAS Folders' : '➕ Pick NAS Folder(s) to Add');
 
             if (state.lastError) {
               if (state.lastErrorIsPickerBusy) {
@@ -25380,10 +26233,17 @@
             return;
           }
 
-          const nasLbl = (labelInput.value || '').trim() || 'NAS';
-          const shouldMerge = mergeChk ? mergeChk.checked : true;
-          const filterOpts = getNasFilterOpts();
-          await runNasBatchScan(targets, { nasLabel: nasLbl, shouldMerge, ...filterOpts });
+          const added = addTargetsToQueue(targets.map((t) => ({
+            ...t,
+            relRootPath: t.name,
+            badge: t.kind === 'handle' || t.kind === 'entry' ? 'Dropped Folder' : 'Dropped Photo'
+          })));
+          _nasScanState.lastError = '';
+          _nasScanState.lastErrorIsPickerBusy = false;
+          _nasScanState.lastMessage = added > 0
+            ? `<span style="color:#15803d;font-weight:600;">✓ Added ${added} dropped item${added === 1 ? '' : 's'} to import queue (${queuedTargets.length} total).</span> Drop more, click <strong>📂 Pick Subfolders…</strong>, or click <strong>🚀 Scan &amp; Import</strong>!`
+            : 'Those dropped folders are already in your import queue.';
+          notifyNasScanListeners();
         };
 
         scanDirBtn.onclick = async () => {
@@ -25403,13 +26263,21 @@
 
           try {
             const rootHandle = await window.showDirectoryPicker({ mode: 'read' });
-            const nasLbl = (labelInput.value || '').trim() || 'NAS';
-            const shouldMerge = mergeChk ? mergeChk.checked : true;
-            const filterOpts = getNasFilterOpts();
-            await runNasBatchScan(
-              [{ kind: 'handle', handle: rootHandle, name: rootHandle.name || 'NAS' }],
-              { nasLabel: nasLbl, shouldMerge, alreadyLocked: true, ...filterOpts }
-            );
+            _nasScanState.active = false;
+            _nasScanState.phase = '';
+            const folderName = rootHandle.name || 'NAS';
+            const added = addTargetsToQueue([{
+              kind: 'handle',
+              handle: rootHandle,
+              parentHandle: rootHandle,
+              relRootPath: folderName,
+              name: folderName,
+              badge: 'Folder'
+            }]);
+            _nasScanState.lastMessage = added > 0
+              ? `<span style="color:#15803d;font-weight:600;">✓ Added "${esc(folderName)}" to your import queue (${queuedTargets.length} folder${queuedTargets.length === 1 ? '' : 's'} ready).</span> Pick more folders, click <strong>📂 Pick Subfolders…</strong>, or click <strong>🚀 Scan &amp; Import</strong>.`
+              : `"${esc(folderName)}" is already in your import queue.`;
+            notifyNasScanListeners();
           } catch (err) {
             _nasScanState.active = false;
             _nasScanState.phase = '';
@@ -25418,7 +26286,9 @@
               _nasScanState.lastError = msg;
               _nasScanState.lastErrorIsPickerBusy = /already active|SecurityError|NotAllowedError/i.test(`${err.name || ''} ${msg}`);
             } else {
-              _nasScanState.lastMessage = 'Folder selection cancelled — ready to pick or drop a NAS folder.';
+              _nasScanState.lastMessage = queuedTargets.length > 0
+                ? `Ready — ${queuedTargets.length} folder${queuedTargets.length === 1 ? '' : 's'} queued for import.`
+                : 'Folder selection cancelled — ready to pick or drop a NAS folder.';
             }
             notifyNasScanListeners();
           }
@@ -25599,31 +26469,22 @@
                 _nasScanState.lastMessage = `No supported images found in selected NAS folder${parts.length ? ` (${parts.join(', ')} skipped)` : ''}.`;
                 return;
               }
-              _nasScanState.phase = 'saving';
-              _nasScanState.photosFound = imgs.length;
-              notifyNasScanListeners();
-
               const firstRel = imgs[0].webkitRelativePath || '';
               const nasFolder = (firstRel.split('/').filter(Boolean)[0]) || 'NAS';
-              const mapped = imgs.map((f, idx) => ({
-                source: 'nas',
-                id: `nas:${idx}:${f.webkitRelativePath || f.name}`,
-                name: f.name,
-                path: f.webkitRelativePath ? f.webkitRelativePath.replace(/\/[^/]+$/, '') : nasFolder,
-                webkitRelativePath: f.webkitRelativePath || `${nasFolder}/${f.name}`,
-                size: f.size || 0,
-                lastModified: f.lastModified || 0,
-                type: f.type || 'image/jpeg',
-                fileObj: f
-              }));
-              const nasLbl = (labelInput.value || '').trim() || 'NAS';
-              const shouldMerge = mergeChk ? mergeChk.checked : true;
-              const finalRecords = await finalizeNasScanRecords(mapped, nasFolder, { nasLabel: nasLbl, shouldMerge });
+              const added = addTargetsToQueue([{
+                kind: 'classicFiles',
+                files: imgs,
+                relRootPath: nasFolder,
+                name: nasFolder,
+                badge: `Classic · ${imgs.length.toLocaleString()} photos`
+              }]);
               const skipParts = [];
               if (skippedJunk > 0) skipParts.push(`${skippedJunk.toLocaleString()} snapshot/junk files`);
               if (skippedTiny > 0) skipParts.push(`${skippedTiny.toLocaleString()} tiny icons (<15 KB)`);
               const skipHtml = skipParts.length ? ` <span style="color:#b45309;">(${skipParts.join(', ')} skipped)</span>` : '';
-              _nasScanState.lastMessage = `<span style="color:#15803d;font-weight:700;">✓ Added ${mapped.length.toLocaleString()} photos from "${esc(nasFolder)}"!</span>${skipHtml} Total NAS photos: <strong>${finalRecords.length.toLocaleString()}</strong>. Drop or add another QNAP share above or click <strong>✓ Done — Back to Step 1</strong>.`;
+              _nasScanState.lastMessage = added > 0
+                ? `<span style="color:#15803d;font-weight:700;">✓ Queued "${esc(nasFolder)}" (${imgs.length.toLocaleString()} photos)!</span>${skipHtml} Add more folders or click <strong>🚀 Scan &amp; Import All ${queuedTargets.length} Folder${queuedTargets.length === 1 ? '' : 's'}</strong>.`
+                : `"${esc(nasFolder)}" is already in your import queue.`;
             } catch (err) {
               _nasScanState.lastError = (err && err.message) ? err.message : String(err || 'Classic NAS scan failed');
               _nasScanState.lastErrorIsPickerBusy = false;

@@ -2329,8 +2329,13 @@
         }
       };
 
-      var [pwrData, ancData, descData] = await Promise.all([
-        fetchJsonSafe(API_BASE + '/platform/tree/persons-with-relationships?person=' + encodeURIComponent(rootPid) + '&persons=true'),
+      var pwrData = await fetchJsonSafe(API_BASE + '/platform/tree/persons-with-relationships?person=' + encodeURIComponent(rootPid) + '&persons=true');
+      if (!pwrData) {
+        _userFamilyCache = { tokenKey: tok.accessToken, rootPid: rootPid, people: [] };
+        return [];
+      }
+
+      var [ancData, descData] = await Promise.all([
         fetchJsonSafe(API_BASE + '/platform/tree/ancestry?person=' + encodeURIComponent(rootPid) + '&generations=4&personDetails=true'),
         fetchJsonSafe(API_BASE + '/platform/tree/descendancy?person=' + encodeURIComponent(rootPid) + '&generations=3&personDetails=true')
       ]);

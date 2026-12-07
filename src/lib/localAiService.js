@@ -13,13 +13,24 @@ export const LOCAL_AI_URL = 'http://localhost:8008';
 let lastHealthCheck = null;
 let lastHealthTime = 0;
 const HEALTH_CACHE_MS = 4000;
+const FAIL_CACHE_MS = 60000;
+
+function isLocalHostname() {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const h = String(window.location.hostname || '').toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+}
 
 /**
  * Check if the local AI restoration server is running and healthy
  */
 export async function checkLocalAiHealth(force = false) {
+  if (!force && !isLocalHostname()) {
+    return { available: false };
+  }
   const now = Date.now();
-  if (!force && lastHealthCheck && (now - lastHealthTime) < HEALTH_CACHE_MS) {
+  const ttl = (lastHealthCheck && !lastHealthCheck.available) ? FAIL_CACHE_MS : HEALTH_CACHE_MS;
+  if (!force && lastHealthCheck && (now - lastHealthTime) < ttl) {
     return lastHealthCheck;
   }
 
