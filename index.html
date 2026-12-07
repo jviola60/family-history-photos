@@ -4416,6 +4416,7 @@
       let _nasLastPickedHandle = null;
       const LOCAL_PICKER_ID = 'local_folder_picker';
       let _localLastPickedHandle = null;
+      const DEST_PICKER_ID = 'consolidate_dest_picker';
       let _nasClassicFileInput = null;
       const _nasScanState = {
         active: false,
@@ -24717,13 +24718,16 @@
         });
       }
 
-      async function pickNasDirectory(mode = 'read') {
+      async function pickNasDirectory(mode = 'read', expectedKey = '') {
         if (typeof window.showDirectoryPicker !== 'function') {
           throw new Error('Direct NAS / network folder access requires Chrome or Microsoft Edge on desktop.');
         }
         const isDirHandle = (h) => Boolean(h && typeof h.getDirectoryHandle === 'function');
+        const expLower = String(expectedKey || '').trim().toLowerCase();
         let startHandle = null;
-        if (isDirHandle(_nasLastPickedHandle)) {
+        if (expLower && _nasShareHandles && isDirHandle(_nasShareHandles.get(expLower))) {
+          startHandle = _nasShareHandles.get(expLower);
+        } else if (isDirHandle(_nasLastPickedHandle)) {
           startHandle = _nasLastPickedHandle;
         } else if (isDirHandle(_nasRootDirHandle)) {
           startHandle = _nasRootDirHandle;
@@ -24788,15 +24792,16 @@
             }
           }
         }
-        if (!startIn && isDirHandle(_localLastPickedHandle)) {
-          startIn = _localLastPickedHandle;
-        } else if (!startIn && isDirHandle(_writableLocalRootHandle)) {
-          startIn = _writableLocalRootHandle;
-        } else if (!startIn && rowInfo && rowInfo.pickName) {
+        if (!startIn && rowInfo && rowInfo.pickName) {
           const wk = String(rowInfo.pickName).trim().toLowerCase();
           if (/^(pictures|documents|desktop|downloads|videos|music)$/.test(wk)) {
             startIn = wk;
           }
+        }
+        if (!startIn && isDirHandle(_localLastPickedHandle)) {
+          startIn = _localLastPickedHandle;
+        } else if (!startIn && isDirHandle(_writableLocalRootHandle)) {
+          startIn = _writableLocalRootHandle;
         }
 
         const baseOpts = { mode, id: LOCAL_PICKER_ID };
@@ -27707,7 +27712,7 @@
               ${quickButtonsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${quickButtonsHtml}</div>` : ''}
             </div>
             <div style="font-size:11.5px;color:#475569;line-height:1.4;">
-              Unready folders are shown first so you never have to scroll past ready ones. Your Skip &amp; Split choices are saved automatically across restarts, and folders already finished in the checkpoint need zero clicks.
+              Unready folders are shown first so you never have to scroll past ready ones. Your Skip &amp; Split choices are saved automatically across restarts, and folders already finished in the checkpoint need zero clicks. When locating another NAS share, Windows opens at your last NAS folder — click your NAS name in the Explorer address bar (or ↑ Up) to pick a sibling share.
             </div>
             ${autoSkipNoteHtml}
             ${statusAlertHtml}
@@ -27992,7 +27997,7 @@
                   locateBtn.disabled = true;
                   try {
                     const picked = row.source === 'nas'
-                      ? await pickNasDirectory(permMode)
+                      ? await pickNasDirectory(permMode, row.info.handleKey)
                       : await pickLocalDirectory(permMode, row.info, [grantedLocalHandles]);
                     const pickedLower = String(picked.name || '').trim().toLowerCase();
                     if (row.sampleRecs.length > 0) {
@@ -28385,7 +28390,38 @@
           pickNasBtn.disabled = true;
           setDestNasErr('');
           try {
-            const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+            const isDirHandle = (h) => Boolean(h && typeof h.getDirectoryHandle === 'function');
+            const startDestHandle = [destDirHandle, savedDestHandle, _nasLastPickedHandle, _nasRootDirHandle].find(isDirHandle) || null;
+            const destBaseOpts = { mode: 'readwrite', id: DEST_PICKER_ID };
+            const destFallbackErrors = new Set(['TypeError', 'DataError', 'NotFoundError', 'InvalidStateError']);
+            const openDestBase = async () => {
+              try {
+                return await window.showDirectoryPicker(destBaseOpts);
+              } catch (optErr) {
+                if (optErr && (optErr.name === 'TypeError' || optErr.name === 'DataError')) {
+                  return await window.showDirectoryPicker({ mode: 'readwrite' });
+                }
+                throw optErr;
+              }
+            };
+            let handle = null;
+            if (startDestHandle) {
+              try {
+                handle = await window.showDirectoryPicker({ ...destBaseOpts, startIn: startDestHandle });
+              } catch (startErr) {
+                if (startErr && destFallbackErrors.has(startErr.name)) {
+                  if (_nasLastPickedHandle === startDestHandle) _nasLastPickedHandle = null;
+                  handle = await openDestBase();
+                } else {
+                  throw startErr;
+                }
+              }
+            } else {
+              handle = await openDestBase();
+            }
+            if (!_nasLastPickedHandle && isDirHandle(handle)) {
+              _nasLastPickedHandle = handle;
+            }
             let perm = 'granted';
             if (typeof handle.queryPermission === 'function') {
               perm = await handle.queryPermission({ mode: 'readwrite' });
