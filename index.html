@@ -25235,18 +25235,170 @@
         return `^(${base.concat(extras).join('|')})$`;
       }
 
-      function buildNasTurboPowerShellScript(excludeList = [], skipTinyIcons = true) {
+      function buildNasTurboPowerShellScript(excludeList = [], skipTinyIcons = true, nasHostHint = '') {
         const skipDirRe = buildNasExcludeRegexForPs(excludeList);
         const minBytes = skipTinyIcons ? NAS_TINY_ICON_BYTES : 0;
+        const rawHost = String(nasHostHint || '').trim().replace(/^[\\/]+/, '').split(/[\\/]/)[0];
+        const cleanHost = (rawHost && !/^(nas|qnap nas)$/i.test(rawHost))
+          ? rawHost.replace(/[^a-zA-Z0-9._-]/g, '')
+          : 'QNAP-Viola';
         const lines = [
-          '# Family History Photos - Fast NAS Photo Indexer (Windows PowerShell)',
-          '# Reads SMB folder listings directly via .NET (100x faster than browser API). Zero files modified.',
+          '# Family History Photos - Multi-Folder NAS Checkbox Scanner (Windows PowerShell)',
+          '# Discovers all NAS shares, lets you check as many folders as you want, and indexes 100k+ photos in ~30s.',
+          '# Zero files on your NAS are modified.',
           '$ErrorActionPreference = "SilentlyContinue"',
           'Write-Host ""',
-          'Write-Host "=== Family History Photos - NAS Turbo Scanner ===" -ForegroundColor Cyan',
-          '$raw = Read-Host "Enter NAS folder path(s), comma-separated (e.g. \\\\QNAP-viola\\homes, \\\\QNAP-viola\\Multimedia or Z:\\)"',
-          'if ([string]::IsNullOrWhiteSpace($raw)) { Write-Host "No path entered."; exit 1 }',
-          '$roots = $raw -split "," | ForEach-Object { $_.Trim().Trim([char]34,[char]39) } | Where-Object { $_ -ne "" }',
+          'Write-Host "=== Family History Photos - Multi-Folder NAS Scanner ===" -ForegroundColor Cyan',
+          `$defaultNasHost = '${cleanHost.replace(/'/g, "''")}'`,
+          '$roots = @()',
+          '',
+          'function Get-NasCandidateFolders([string]$nasHost) {',
+          '  $out = [System.Collections.Generic.List[string]]::new()',
+          '  $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)',
+          '  $h = ([string]$nasHost).Trim().TrimStart("\\")',
+          '  if ($h) {',
+          '    $nv = & net view "\\\\$h" 2>$null',
+          '    foreach ($line in $nv) {',
+          '      if ($line -match "^\\s*(.+?)\\s{2,}Disk(?:\\s|$)") {',
+          '        $share = $matches[1].Trim()',
+          '        if ($share -and $share -notmatch "\\$$") {',
+          '          $p = "\\\\$h\\$share"',
+          '          if ($seen.Add($p)) { [void]$out.Add($p) }',
+          '        }',
+          '      }',
+          '    }',
+          '  }',
+          '  try {',
+          '    foreach ($drv in [System.IO.DriveInfo]::GetDrives()) {',
+          '      if ($drv.DriveType -eq [System.IO.DriveType]::Network) {',
+          '        $dp = $drv.RootDirectory.FullName.TrimEnd("\\")',
+          '        if ($dp -and $seen.Add($dp)) { [void]$out.Add($dp) }',
+          '      }',
+          '    }',
+          '  } catch {}',
+          '  return @($out.ToArray())',
+          '}',
+          '',
+          '$usedGui = $false',
+          'try {',
+          '  Add-Type -AssemblyName System.Windows.Forms',
+          '  Add-Type -AssemblyName System.Drawing',
+          '  [System.Windows.Forms.Application]::EnableVisualStyles()',
+          '  $usedGui = $true',
+          '} catch { $usedGui = $false }',
+          '',
+          'if ($usedGui) {',
+          '  $form = New-Object System.Windows.Forms.Form',
+          '  $form.Text = "Family History Photos - Pick NAS Folders to Import"',
+          '  $form.Size = New-Object System.Drawing.Size(620, 490)',
+          '  $form.StartPosition = "CenterScreen"',
+          '  $form.FormBorderStyle = "FixedDialog"',
+          '  $form.MaximizeBox = $false',
+          '  $form.TopMost = $true',
+          '',
+          '  $lblHost = New-Object System.Windows.Forms.Label',
+          '  $lblHost.Text = "NAS Computer Name (e.g. QNAP-Viola, DiskStation):"',
+          '  $lblHost.Location = New-Object System.Drawing.Point(16, 14)',
+          '  $lblHost.Size = New-Object System.Drawing.Size(380, 20)',
+          '  $form.Controls.Add($lblHost)',
+          '',
+          '  $txtHost = New-Object System.Windows.Forms.TextBox',
+          '  $txtHost.Text = $defaultNasHost',
+          '  $txtHost.Location = New-Object System.Drawing.Point(16, 36)',
+          '  $txtHost.Size = New-Object System.Drawing.Size(445, 24)',
+          '  $form.Controls.Add($txtHost)',
+          '',
+          '  $btnLoad = New-Object System.Windows.Forms.Button',
+          '  $btnLoad.Text = "Load Shares"',
+          '  $btnLoad.Location = New-Object System.Drawing.Point(470, 34)',
+          '  $btnLoad.Size = New-Object System.Drawing.Size(120, 27)',
+          '  $form.Controls.Add($btnLoad)',
+          '',
+          '  $lblList = New-Object System.Windows.Forms.Label',
+          '  $lblList.Text = "Check ALL NAS folders you want to scan and import:"',
+          '  $lblList.Location = New-Object System.Drawing.Point(16, 72)',
+          '  $lblList.Size = New-Object System.Drawing.Size(570, 20)',
+          '  $form.Controls.Add($lblList)',
+          '',
+          '  $clb = New-Object System.Windows.Forms.CheckedListBox',
+          '  $clb.CheckOnClick = $true',
+          '  $clb.Location = New-Object System.Drawing.Point(16, 95)',
+          '  $clb.Size = New-Object System.Drawing.Size(574, 265)',
+          '  $clb.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)',
+          '  $form.Controls.Add($clb)',
+          '',
+          '  $populateShares = {',
+          '    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor',
+          '    $clb.Items.Clear()',
+          '    $cands = Get-NasCandidateFolders $txtHost.Text',
+          '    foreach ($c in $cands) { [void]$clb.Items.Add($c, $false) }',
+          '    $form.Cursor = [System.Windows.Forms.Cursors]::Default',
+          '  }',
+          '  & $populateShares',
+          '  $btnLoad.Add_Click($populateShares)',
+          '',
+          '  $btnAll = New-Object System.Windows.Forms.Button',
+          '  $btnAll.Text = "Select All"',
+          '  $btnAll.Location = New-Object System.Drawing.Point(16, 368)',
+          '  $btnAll.Size = New-Object System.Drawing.Size(95, 28)',
+          '  $btnAll.Add_Click({ for ($i = 0; $i -lt $clb.Items.Count; $i++) { $clb.SetItemChecked($i, $true) } })',
+          '  $form.Controls.Add($btnAll)',
+          '',
+          '  $btnNone = New-Object System.Windows.Forms.Button',
+          '  $btnNone.Text = "Select None"',
+          '  $btnNone.Location = New-Object System.Drawing.Point(118, 368)',
+          '  $btnNone.Size = New-Object System.Drawing.Size(95, 28)',
+          '  $btnNone.Add_Click({ for ($i = 0; $i -lt $clb.Items.Count; $i++) { $clb.SetItemChecked($i, $false) } })',
+          '  $form.Controls.Add($btnNone)',
+          '',
+          '  $btnBrowse = New-Object System.Windows.Forms.Button',
+          '  $btnBrowse.Text = "+ Browse Custom Folder..."',
+          '  $btnBrowse.Location = New-Object System.Drawing.Point(220, 368)',
+          '  $btnBrowse.Size = New-Object System.Drawing.Size(175, 28)',
+          '  $btnBrowse.Add_Click({',
+          '    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+          '    $dlg.Description = "Pick any extra folder to add to the checklist"',
+          '    if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {',
+          '      $idx = $clb.Items.IndexOf($dlg.SelectedPath)',
+          '      if ($idx -lt 0) { [void]$clb.Items.Add($dlg.SelectedPath, $true) }',
+          '      else { $clb.SetItemChecked($idx, $true) }',
+          '    }',
+          '  })',
+          '  $form.Controls.Add($btnBrowse)',
+          '',
+          '  $btnScan = New-Object System.Windows.Forms.Button',
+          '  $btnScan.Text = "Scan Checked Folders"',
+          '  $btnScan.Location = New-Object System.Drawing.Point(344, 410)',
+          '  $btnScan.Size = New-Object System.Drawing.Size(156, 32)',
+          '  $btnScan.BackColor = [System.Drawing.Color]::FromArgb(29, 78, 216)',
+          '  $btnScan.ForeColor = [System.Drawing.Color]::White',
+          '  $btnScan.FlatStyle = "Flat"',
+          '  $btnScan.Add_Click({',
+          '    if ($clb.CheckedItems.Count -eq 0) {',
+          '      [System.Windows.Forms.MessageBox]::Show("Please check at least one folder to scan.", "No Folders Checked") | Out-Null',
+          '      return',
+          '    }',
+          '    $form.DialogResult = [System.Windows.Forms.DialogResult]::OK',
+          '    $form.Close()',
+          '  })',
+          '  $form.Controls.Add($btnScan)',
+          '',
+          '  $btnCancel = New-Object System.Windows.Forms.Button',
+          '  $btnCancel.Text = "Cancel"',
+          '  $btnCancel.Location = New-Object System.Drawing.Point(508, 410)',
+          '  $btnCancel.Size = New-Object System.Drawing.Size(82, 32)',
+          '  $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel',
+          '  $form.Controls.Add($btnCancel)',
+          '  $form.CancelButton = $btnCancel',
+          '',
+          '  if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { Write-Host "Cancelled."; exit 0 }',
+          '  $roots = @($clb.CheckedItems | ForEach-Object { [string]$_ })',
+          '} else {',
+          '  $raw = Read-Host "Enter NAS folder path(s), comma-separated (e.g. \\\\QNAP-Viola\\homes, \\\\QNAP-Viola\\Multimedia or Z:\\)"',
+          '  if ([string]::IsNullOrWhiteSpace($raw)) { Write-Host "No path entered."; exit 1 }',
+          '  $roots = $raw -split "," | ForEach-Object { $_.Trim().Trim([char]34,[char]39) } | Where-Object { $_ -ne "" }',
+          '}',
+          'if (-not $roots -or $roots.Count -eq 0) { Write-Host "No folders selected."; exit 1 }',
           `$skipRe = '${skipDirRe.replace(/'/g, "''")}'`,
           '$imgRe = "\\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$"',
           `$minBytes = ${minBytes}`,
@@ -25615,8 +25767,8 @@
               <div id="nas-shares-box" hidden style="padding:8px 12px;border-radius:8px;background:#f0fdf4;border:1px solid #86efac;display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#14532d;"></div>
 
               <div id="nas-drop-zone" style="border:2px dashed #60a5fa;border-radius:10px;background:#f8fafc;padding:12px 14px;text-align:center;transition:all 0.15s ease;">
-                <div style="font-size:13.5px;font-weight:700;color:#1e40af;">📂 Drag &amp; Drop One or MORE QNAP / NAS Folders Here</div>
-                <div style="font-size:12px;color:#475569;margin-top:3px;">Open <code>\\\\QNAP-viola</code> in File Explorer, select multiple folders at once (Ctrl+Click), and drop them here — works even if the Windows folder picker is busy!</div>
+                <div style="font-size:13.5px;font-weight:700;color:#1e40af;">📂 Drag &amp; Drop Subfolders (Inside a Share or Mapped Drive <code>Z:\</code>)</div>
+                <div style="font-size:12px;color:#475569;margin-top:3px;">Open a share first (e.g. <code>\\\\QNAP-Viola\\Multimedia</code>), <code>Ctrl+Click</code> subfolders inside it, and drop them here. <strong>Note:</strong> Windows Explorer blocks dragging top-level <code>\\\\QNAP-Viola</code> share icons into browsers — use the <strong>Multi-Folder Checkbox Scanner</strong> or <strong>Pick</strong> button below for top-level shares.</div>
               </div>
 
               <div id="nas-queue-box" style="padding:10px 12px;border-radius:10px;background:#eff6ff;border:1.5px solid #93c5fd;display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:#0f172a;"></div>
@@ -25631,13 +25783,13 @@
               <div id="nas-scan-status" class="muted" style="font-size:12.5px;min-height:18px;"></div>
 
               <details id="nas-turbo-details" style="border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;padding:9px 12px;">
-                <summary style="font-size:13px;font-weight:700;color:#0f172a;cursor:pointer;">⚡ Turbo Scan for Huge NAS (100,000+ photos in ~30 seconds via Windows PowerShell)</summary>
+                <summary style="font-size:13px;font-weight:700;color:#0f172a;cursor:pointer;">⚡ Multi-Folder Checkbox Scanner &amp; Turbo Scan (Pick ALL QNAP shares at once · 100k+ photos in ~30s)</summary>
                 <div style="margin-top:8px;font-size:12px;color:#334155;line-height:1.45;display:flex;flex-direction:column;gap:8px;">
                   <div>
-                    <strong>Why this is 100× faster:</strong> Browsers query each file over SMB one-by-one, whereas Windows PowerShell reads whole SMB folders natively in one pass (250,000 photos in ~30 seconds). When you later run <strong>Consolidate / Copy / Move</strong>, the app will simply ask once to pick the share folder so it can copy the unique photos.
+                    <strong>Why this is the easiest way for multiple QNAP shares:</strong> It pops up a native Windows checklist of <em>all</em> your <code>\\\\QNAP-Viola</code> folders at once (no 1-by-1 browser popup, no Windows drag-drop block) and indexes 100,000+ photos in ~30 seconds. When you later run <strong>Consolidate / Copy / Move</strong>, the app will simply ask once to pick the share folder so it can copy the unique photos.
                   </div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                    <button type="button" class="btn sm primary" id="btn-nas-ps-download">⬇️ Download scan-nas-fast.ps1</button>
+                    <button type="button" class="btn sm primary" id="btn-nas-ps-download">⬇️ Download Multi-Folder Scanner (scan-nas-fast.ps1)</button>
                     <button type="button" class="btn sm" id="btn-nas-ps-copy">📋 Copy PowerShell One-Liner</button>
                     <button type="button" class="btn sm success" id="btn-nas-json-import">📥 Import nas-photo-index.json</button>
                   </div>
@@ -26170,28 +26322,15 @@
         doneBtn.onclick = closeModal;
         attachSafeBackdropClose(overlay, closeModal);
 
-        dropZone.ondragenter = (e) => {
-          e.preventDefault();
-          if (_nasScanState.active) return;
-          dropZone.style.borderColor = '#2563eb';
-          dropZone.style.background = '#dbeafe';
+        const modalCard = overlay.firstElementChild;
+        const setDropHighlight = (on) => {
+          dropZone.style.borderColor = on ? '#2563eb' : '#60a5fa';
+          dropZone.style.background = on ? '#dbeafe' : '#f8fafc';
         };
-        dropZone.ondragover = (e) => {
+        const handleNasDrop = async (e) => {
           e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = _nasScanState.active ? 'none' : 'copy';
-          if (!_nasScanState.active) {
-            dropZone.style.borderColor = '#2563eb';
-            dropZone.style.background = '#dbeafe';
-          }
-        };
-        dropZone.ondragleave = () => {
-          dropZone.style.borderColor = '#60a5fa';
-          dropZone.style.background = '#f8fafc';
-        };
-        dropZone.ondrop = async (e) => {
-          e.preventDefault();
-          dropZone.style.borderColor = '#60a5fa';
-          dropZone.style.background = '#f8fafc';
+          e.stopPropagation();
+          setDropHighlight(false);
           if (_nasScanState.active) return;
 
           const dt = e.dataTransfer;
@@ -26200,11 +26339,14 @@
             for (let i = 0; i < dt.items.length; i++) {
               const it = dt.items[i];
               if (!it || it.kind !== 'file') continue;
-              const handlePromise = typeof it.getAsFileSystemHandle === 'function'
-                ? it.getAsFileSystemHandle().catch(() => null)
-                : null;
               const entry = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null;
               const file = typeof it.getAsFile === 'function' ? it.getAsFile() : null;
+              const handlePromise = typeof it.getAsFileSystemHandle === 'function'
+                ? Promise.race([
+                    it.getAsFileSystemHandle().catch(() => null),
+                    new Promise((resolve) => setTimeout(() => resolve(null), 2500))
+                  ])
+                : null;
               rawDescriptors.push({ handlePromise, entry, file });
             }
           } else if (dt && dt.files && dt.files.length > 0) {
@@ -26213,7 +26355,38 @@
             }
           }
 
-          if (rawDescriptors.length === 0) return;
+          if (rawDescriptors.length === 0) {
+            _nasScanState.lastMessage = '';
+            _nasScanState.lastError = '';
+            _nasScanState.lastErrorIsPickerBusy = false;
+            syncModalUi(_nasScanState);
+            statusEl.innerHTML = `
+              <div style="padding:10px 12px;border-radius:8px;background:#fffbeb;border:1.5px solid #f59e0b;color:#78350f;display:flex;flex-direction:column;gap:7px;">
+                <div><strong>⚠️ Windows blocked dragging top-level Network Share icons into Chrome</strong> (0 folders were passed from File Explorer).</div>
+                <div style="font-size:12px;line-height:1.45;">
+                  Windows File Explorer does not expose top-level <code>\\\\QNAP-Viola</code> share icons to browsers via drag-and-drop (it only allows dragging subfolders from <em>inside</em> a share, or folders on a mapped drive letter like <code>Z:\\</code>).
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" class="btn sm primary" id="btn-nas-drop-use-ps">⚡ Open Multi-Folder NAS Checkbox Scanner (Recommended)</button>
+                  <button type="button" class="btn sm" id="btn-nas-drop-use-pick">➕ Pick Share Folder via Button</button>
+                </div>
+              </div>
+            `;
+            const usePsBtn = statusEl.querySelector('#btn-nas-drop-use-ps');
+            if (usePsBtn) {
+              usePsBtn.onclick = () => {
+                const det = overlay.querySelector('#nas-turbo-details');
+                if (det) {
+                  det.open = true;
+                  det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+              };
+            }
+            const usePickBtn = statusEl.querySelector('#btn-nas-drop-use-pick');
+            if (usePickBtn) usePickBtn.onclick = () => scanDirBtn.click();
+            return;
+          }
+
           const resolvedHandles = await Promise.all(rawDescriptors.map((d) => d.handlePromise || Promise.resolve(null)));
           const targets = [];
           for (let i = 0; i < rawDescriptors.length; i++) {
@@ -26221,7 +26394,7 @@
             const entry = rawDescriptors[i].entry;
             const f = rawDescriptors[i].file;
             if (h && h.kind === 'directory') {
-              targets.push({ kind: 'handle', handle: h, name: h.name || 'NAS' });
+              targets.push({ kind: 'handle', handle: h, parentHandle: h, name: h.name || 'NAS' });
             } else if (entry && entry.isDirectory) {
               targets.push({ kind: 'entry', entry, name: entry.name || 'NAS' });
             } else if (h && h.kind === 'file' && NAS_IMG_RE.test(h.name || '')) {
@@ -26235,7 +26408,7 @@
 
           if (targets.length === 0) {
             _nasScanState.lastMessage = '';
-            _nasScanState.lastError = 'No folders or supported image files found in what was dropped. Try dropping one or more folders from File Explorer.';
+            _nasScanState.lastError = 'No folders or supported image files found in what was dropped. Try dropping subfolders from inside a share or mapped drive (Z:\\).';
             _nasScanState.lastErrorIsPickerBusy = false;
             notifyNasScanListeners();
             return;
@@ -26253,6 +26426,25 @@
             : 'Those dropped folders are already in your import queue.';
           notifyNasScanListeners();
         };
+
+        [dropZone, modalCard].filter(Boolean).forEach((dropTarget) => {
+          dropTarget.ondragenter = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!_nasScanState.active) setDropHighlight(true);
+          };
+          dropTarget.ondragover = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = _nasScanState.active ? 'none' : 'copy';
+            if (!_nasScanState.active) setDropHighlight(true);
+          };
+          dropTarget.ondragleave = (e) => {
+            if (dropTarget === modalCard && e.relatedTarget && modalCard.contains(e.relatedTarget)) return;
+            setDropHighlight(false);
+          };
+          dropTarget.ondrop = handleNasDrop;
+        });
 
         scanDirBtn.onclick = async () => {
           if (typeof window.showDirectoryPicker !== 'function') {
@@ -26319,7 +26511,8 @@
         if (psDownloadBtn) {
           psDownloadBtn.onclick = () => {
             const filterOpts = getNasFilterOpts();
-            const scriptText = buildNasTurboPowerShellScript(filterOpts.customExcludeList, filterOpts.skipTinyIcons);
+            const nasHostHint = labelInput ? labelInput.value : '';
+            const scriptText = buildNasTurboPowerShellScript(filterOpts.customExcludeList, filterOpts.skipTinyIcons, nasHostHint);
             const blob = new Blob([scriptText], { type: 'text/plain;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
