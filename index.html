@@ -27181,12 +27181,18 @@
         let classicFocusCleanup = null;
         let bridgePollTimer = null;
         let bridgePollUntil = 0;
+        let bridgePollInFlight = false;
+        let bridgeFocusHandler = null;
         let bridgeHintMsg = '';
 
         const stopBridgeAutoPoll = () => {
           if (bridgePollTimer) {
             clearInterval(bridgePollTimer);
             bridgePollTimer = null;
+          }
+          if (bridgeFocusHandler) {
+            window.removeEventListener('focus', bridgeFocusHandler);
+            bridgeFocusHandler = null;
           }
         };
 
@@ -27553,10 +27559,17 @@
             '  Read-Host "Press Enter to close"',
             '  return',
             '}',
-            'Write-Host "=== Family History Photos - Local Photo Bridge (Read-Only) ===" -ForegroundColor Cyan',
-            'Write-Host "Listening on http://127.0.0.1:47821 (keep this window open during transfer; press Ctrl+C to stop)" -ForegroundColor Green',
+            'Clear-Host',
+            'Write-Host "=== Family History Photos - Windows Local Photo Bridge ===" -ForegroundColor Cyan',
+            'Write-Host "STATUS: READY (listening on http://127.0.0.1:47821 - read-only, images only)" -ForegroundColor Green',
             'Write-Host ("Allowed folders (" + $roots.Count + "): " + ($roots -join "; ")) -ForegroundColor Gray',
-            '$served = 0',
+            'Write-Host ""',
+            'Write-Host "NEXT STEPS:" -ForegroundColor Yellow',
+            'Write-Host "  1) Switch back to Chrome (keep this window open)"',
+            'Write-Host "  2) Click Allow if Chrome asks about local network access"',
+            'Write-Host "  3) Click the green Resume Transfer button in Chrome to start copying"',
+            'Write-Host ""',
+            '$served = 0; $bytes = [long]0; $txSw = $null; $startDone = 0; $lastSec = -9.0',
             'try {',
             '  while ($h.IsListening) {',
             '    $ctx = $h.GetContext()',
@@ -27610,8 +27623,9 @@
             '        $bodyText = $sr.ReadToEnd()',
             '        $sr.Close()',
             '        $parsed = $bodyText | ConvertFrom-Json',
-            '        $outMap = @{}',
+            '        $outMap = @{}; $okCnt = 0; $totCnt = 0',
             '        foreach ($dp in @($parsed.paths)) {',
+            '          $totCnt++',
             '          $pStr = [string]$dp',
             '          $okDir = $false',
             '          if ($pStr) {',
@@ -27624,8 +27638,10 @@
             '              if ($inRoots -and [IO.Directory]::Exists($fullDir)) { $okDir = $true }',
             '            } catch {}',
             '          }',
+            '          if ($okDir) { $okCnt++ }',
             '          $outMap[$pStr] = $okDir',
             '        }',
+            '        Write-Host ("[OK] Chrome connected! Verified " + $okCnt + " of " + $totCnt + " folders - click Resume Transfer in Chrome.") -ForegroundColor Green',
             '        $json = @{ ok = $true; results = $outMap } | ConvertTo-Json -Depth 4 -Compress',
             '        $b = [Text.Encoding]::UTF8.GetBytes($json)',
             '        $res.StatusCode = 200',
@@ -27649,8 +27665,27 @@
             '        $res.StatusCode = 200',
             '        $fs = [IO.File]::OpenRead($full)',
             '        try { $fs.CopyTo($res.OutputStream) } finally { $fs.Dispose() }',
-            '        $served++',
-            '        if ($served -eq 1 -or ($served % 25) -eq 0) { Write-Host ("Served " + $served + " photos (latest: " + $fi.Name + ")") }',
+            '        $served++; $bytes += $fi.Length',
+            '        $qDone = 0; $qTotal = 0',
+            '        if ($qMap["done"]) { [void][int]::TryParse($qMap["done"], [ref]$qDone) }',
+            '        if ($qMap["total"]) { [void][int]::TryParse($qMap["total"], [ref]$qTotal) }',
+            '        if ($null -eq $txSw) { $txSw = [Diagnostics.Stopwatch]::StartNew(); $startDone = $qDone }',
+            '        $sec = [Math]::Max(0.2, $txSw.Elapsed.TotalSeconds)',
+            '        if ($served -eq 1 -or ($served % 10) -eq 0 -or ($sec - $lastSec) -ge 3.0) {',
+            '          $lastSec = $sec',
+            '          $sessDone = [Math]::Max($served, $qDone - $startDone)',
+            '          $rate = [int](($sessDone / $sec) * 60)',
+            '          $mbSec = [Math]::Round(($bytes / 1048576) / $sec, 1)',
+            '          $mbTot = [Math]::Round($bytes / 1048576, 1)',
+            '          if ($qTotal -gt 0 -and $qDone -gt 0) {',
+            '            $pct = [Math]::Round(($qDone * 100.0) / $qTotal, 1)',
+            '            $rem = [Math]::Max(0, $qTotal - $qDone)',
+            '            $eta = if ($rate -gt 0) { $rm = [Math]::Max(1, [int][Math]::Ceiling($rem / $rate)); if ($rm -ge 60) { "~" + [int][Math]::Floor($rm / 60) + "h " + ($rm % 60) + "m left" } else { "~" + $rm + "m left" } } else { "calculating ETA..." }',
+            '            Write-Host ("Progress: {0:N0} / {1:N0} ({2}%) | Served: {3:N0} ({4} MB) | {5}/min ({6} MB/s) | {7} | {8}" -f $qDone, $qTotal, $pct, $served, $mbTot, $rate, $mbSec, $eta, $fi.Name)',
+            '          } else {',
+            '            Write-Host ("Served {0:N0} photos ({1} MB) | {2}/min ({3} MB/s) | latest: {4}" -f $served, $mbTot, $rate, $mbSec, $fi.Name)',
+            '          }',
+            '        }',
             '      } else {',
             '        $res.StatusCode = 404',
             '      }',
@@ -27672,14 +27707,28 @@
           const rootsExpr = formatBridgeRootsPsArray(allowedRoots);
           const tokLit = String(_fhpLocalBridge.token || '').replace(/'/g, "''");
           const originLit = getBridgeOriginSafe().replace(/'/g, "''");
-          return `$ErrorActionPreference='SilentlyContinue';$tok='${tokLit}';$ao='${originLit}';$rr=${rootsExpr};$roots=@($rr|Where-Object{$_ -and (Test-Path -LiteralPath $_)}|ForEach-Object{([IO.Path]::GetFullPath($_)).TrimEnd('\\')+'\\'}|Select-Object -Unique);if($roots.Count -eq 0){$roots=@(([IO.Path]::GetFullPath($env:USERPROFILE)).TrimEnd('\\')+'\\')};$img='\\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$';$mm=@{'.jpg'='image/jpeg';'.jpeg'='image/jpeg';'.png'='image/png';'.webp'='image/webp';'.gif'='image/gif';'.bmp'='image/bmp';'.avif'='image/avif';'.heic'='image/heic';'.heif'='image/heif';'.tif'='image/tiff';'.tiff'='image/tiff'};$h=New-Object Net.HttpListener;$h.Prefixes.Add('http://127.0.0.1:47821/');try{$h.Start()}catch{Write-Host ('Port 47821 busy: '+$_.Exception.Message) -ForegroundColor Yellow;return};Write-Host 'Family History Photos Local Bridge READY on http://127.0.0.1:47821 (keep open during transfer)' -ForegroundColor Green;$n=0;try{while($h.IsListening){$ctx=$h.GetContext();$req=$ctx.Request;$res=$ctx.Response;try{$o=$req.Headers['Origin'];if($o -and ($o -eq $ao -or $o -match '^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$')){$res.Headers['Access-Control-Allow-Origin']=$o}elseif(-not $o -and $ao){$res.Headers['Access-Control-Allow-Origin']=$ao};$res.Headers['Access-Control-Allow-Methods']='GET, POST, OPTIONS';$res.Headers['Access-Control-Allow-Headers']='X-FHP-Token, Content-Type';$res.Headers['Access-Control-Allow-Private-Network']='true';$res.Headers['Access-Control-Expose-Headers']='X-File-LastModified, Content-Length';$res.Headers['Access-Control-Max-Age']='86400';$res.Headers['Cache-Control']='no-store';if($req.HttpMethod -eq 'OPTIONS'){$res.StatusCode=204;continue};$qm=@{};$rq=$req.Url.Query.TrimStart('?');if($rq){foreach($kv in ($rq -split '&')){if(!$kv){continue};$eq=$kv.IndexOf('=');if($eq -gt 0){$qm[[Uri]::UnescapeDataString($kv.Substring(0,$eq))]=[Uri]::UnescapeDataString($kv.Substring($eq+1))}}};$rt=$req.Headers['X-FHP-Token'];if(!$rt){$rt=$qm['token']};if($rt -ne $tok){$res.StatusCode=403;continue};$ep=$req.Url.AbsolutePath;if($ep -eq '/ping'){$b=[Text.Encoding]::UTF8.GetBytes((@{ok=$true;version=1;roots=@($roots)}|ConvertTo-Json -Compress));$res.StatusCode=200;$res.ContentType='application/json';$res.OutputStream.Write($b,0,$b.Length)}elseif($ep -eq '/check-dirs' -and $req.HttpMethod -eq 'POST'){$sr=New-Object IO.StreamReader($req.InputStream,[Text.Encoding]::UTF8);$bt=$sr.ReadToEnd();$sr.Close();$pd=$bt|ConvertFrom-Json;$om=@{};foreach($dp in @($pd.paths)){$ps=[string]$dp;$ok=$false;if($ps){try{$fd=([IO.Path]::GetFullPath($ps)).TrimEnd('\\')+'\\';foreach($r in $roots){if($fd.StartsWith($r,[StringComparison]::OrdinalIgnoreCase)){if([IO.Directory]::Exists($fd)){$ok=$true};break}}}catch{}};$om[$ps]=$ok};$b=[Text.Encoding]::UTF8.GetBytes((@{ok=$true;results=$om}|ConvertTo-Json -Depth 4 -Compress));$res.StatusCode=200;$res.ContentType='application/json';$res.OutputStream.Write($b,0,$b.Length)}elseif($ep -eq '/file' -and $req.HttpMethod -eq 'GET'){$p=$qm['path'];if(!$p){$res.StatusCode=400;continue};$full=[IO.Path]::GetFullPath($p);$inR=$false;foreach($r in $roots){if($full.StartsWith($r,[StringComparison]::OrdinalIgnoreCase)){$inR=$true;break}};if(!$inR -or $full -inotmatch $img){$res.StatusCode=403;continue};if(![IO.File]::Exists($full)){$res.StatusCode=404;continue};$fi=[IO.FileInfo]::new($full);$ext=$fi.Extension.ToLowerInvariant();$res.ContentType=if($mm.ContainsKey($ext)){$mm[$ext]}else{'application/octet-stream'};$res.ContentLength64=$fi.Length;$res.Headers['X-File-LastModified']=[string]([DateTimeOffset]$fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();$res.StatusCode=200;$fs=[IO.File]::OpenRead($full);try{$fs.CopyTo($res.OutputStream)}finally{$fs.Dispose()};$n++;if($n -eq 1 -or ($n%25)-eq 0){Write-Host ('Served '+$n+' photos (latest: '+$fi.Name+')')}}else{$res.StatusCode=404}}catch{try{$res.StatusCode=500}catch{}}finally{try{$res.OutputStream.Close()}catch{}try{$res.Close()}catch{}}}}finally{try{$h.Stop()}catch{}try{$h.Close()}catch{}}`;
+          return `$ErrorActionPreference='SilentlyContinue';$tok='${tokLit}';$ao='${originLit}';$rr=${rootsExpr};$roots=@($rr|Where-Object{$_ -and (Test-Path -LiteralPath $_)}|ForEach-Object{([IO.Path]::GetFullPath($_)).TrimEnd('\\')+'\\'}|Select-Object -Unique);if($roots.Count -eq 0){$roots=@(([IO.Path]::GetFullPath($env:USERPROFILE)).TrimEnd('\\')+'\\')};$img='\\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$';$mm=@{'.jpg'='image/jpeg';'.jpeg'='image/jpeg';'.png'='image/png';'.webp'='image/webp';'.gif'='image/gif';'.bmp'='image/bmp';'.avif'='image/avif';'.heic'='image/heic';'.heif'='image/heif';'.tif'='image/tiff';'.tiff'='image/tiff'};$h=New-Object Net.HttpListener;$h.Prefixes.Add('http://127.0.0.1:47821/');try{$h.Start()}catch{Write-Host ('Port 47821 busy: '+$_.Exception.Message) -ForegroundColor Yellow;return};Clear-Host;Write-Host '=== Family History Photos - Windows Local Photo Bridge ===' -ForegroundColor Cyan;Write-Host 'STATUS: READY on http://127.0.0.1:47821 (read-only, images only)' -ForegroundColor Green;Write-Host 'NEXT STEPS: 1) Switch back to Chrome (keep this window open)  2) Click Allow if Chrome prompts  3) Click Resume Transfer in Chrome' -ForegroundColor Yellow;$n=0;$by=[long]0;$sw=$null;$sd=0;$ls=-9.0;try{while($h.IsListening){$ctx=$h.GetContext();$req=$ctx.Request;$res=$ctx.Response;try{$o=$req.Headers['Origin'];if($o -and ($o -eq $ao -or $o -match '^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$')){$res.Headers['Access-Control-Allow-Origin']=$o}elseif(-not $o -and $ao){$res.Headers['Access-Control-Allow-Origin']=$ao};$res.Headers['Access-Control-Allow-Methods']='GET, POST, OPTIONS';$res.Headers['Access-Control-Allow-Headers']='X-FHP-Token, Content-Type';$res.Headers['Access-Control-Allow-Private-Network']='true';$res.Headers['Access-Control-Expose-Headers']='X-File-LastModified, Content-Length';$res.Headers['Access-Control-Max-Age']='86400';$res.Headers['Cache-Control']='no-store';if($req.HttpMethod -eq 'OPTIONS'){$res.StatusCode=204;continue};$qm=@{};$rq=$req.Url.Query.TrimStart('?');if($rq){foreach($kv in ($rq -split '&')){if(!$kv){continue};$eq=$kv.IndexOf('=');if($eq -gt 0){$qm[[Uri]::UnescapeDataString($kv.Substring(0,$eq))]=[Uri]::UnescapeDataString($kv.Substring($eq+1))}}};$rt=$req.Headers['X-FHP-Token'];if(!$rt){$rt=$qm['token']};if($rt -ne $tok){$res.StatusCode=403;continue};$ep=$req.Url.AbsolutePath;if($ep -eq '/ping'){$b=[Text.Encoding]::UTF8.GetBytes((@{ok=$true;version=1;roots=@($roots)}|ConvertTo-Json -Compress));$res.StatusCode=200;$res.ContentType='application/json';$res.OutputStream.Write($b,0,$b.Length)}elseif($ep -eq '/check-dirs' -and $req.HttpMethod -eq 'POST'){$sr=New-Object IO.StreamReader($req.InputStream,[Text.Encoding]::UTF8);$bt=$sr.ReadToEnd();$sr.Close();$pd=$bt|ConvertFrom-Json;$om=@{};$oc=0;$tc=0;foreach($dp in @($pd.paths)){$tc++;$ps=[string]$dp;$ok=$false;if($ps){try{$fd=([IO.Path]::GetFullPath($ps)).TrimEnd('\\')+'\\';foreach($r in $roots){if($fd.StartsWith($r,[StringComparison]::OrdinalIgnoreCase)){if([IO.Directory]::Exists($fd)){$ok=$true};break}}}catch{}};if($ok){$oc++};$om[$ps]=$ok};Write-Host ('[OK] Chrome connected! Verified '+$oc+' of '+$tc+' folders - click Resume Transfer in Chrome.') -ForegroundColor Green;$b=[Text.Encoding]::UTF8.GetBytes((@{ok=$true;results=$om}|ConvertTo-Json -Depth 4 -Compress));$res.StatusCode=200;$res.ContentType='application/json';$res.OutputStream.Write($b,0,$b.Length)}elseif($ep -eq '/file' -and $req.HttpMethod -eq 'GET'){$p=$qm['path'];if(!$p){$res.StatusCode=400;continue};$full=[IO.Path]::GetFullPath($p);$inR=$false;foreach($r in $roots){if($full.StartsWith($r,[StringComparison]::OrdinalIgnoreCase)){$inR=$true;break}};if(!$inR -or $full -inotmatch $img){$res.StatusCode=403;continue};if(![IO.File]::Exists($full)){$res.StatusCode=404;continue};$fi=[IO.FileInfo]::new($full);$ext=$fi.Extension.ToLowerInvariant();$res.ContentType=if($mm.ContainsKey($ext)){$mm[$ext]}else{'application/octet-stream'};$res.ContentLength64=$fi.Length;$res.Headers['X-File-LastModified']=[string]([DateTimeOffset]$fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();$res.StatusCode=200;$fs=[IO.File]::OpenRead($full);try{$fs.CopyTo($res.OutputStream)}finally{$fs.Dispose()};$n++;$by+=$fi.Length;$qd=0;$qt=0;if($qm['done']){[void][int]::TryParse($qm['done'],[ref]$qd)};if($qm['total']){[void][int]::TryParse($qm['total'],[ref]$qt)};if($null -eq $sw){$sw=[Diagnostics.Stopwatch]::StartNew();$sd=$qd};$sec=[Math]::Max(0.2,$sw.Elapsed.TotalSeconds);if($n -eq 1 -or ($n%10)-eq 0 -or ($sec-$ls) -ge 3.0){$ls=$sec;$sess=[Math]::Max($n,$qd-$sd);$rt=[int](($sess/$sec)*60);$mbs=[Math]::Round(($by/1048576)/$sec,1);$mbt=[Math]::Round($by/1048576,1);if($qt -gt 0 -and $qd -gt 0){$pct=[Math]::Round(($qd*100.0)/$qt,1);$rem=[Math]::Max(0,$qt-$qd);$eta=if($rt -gt 0){$rm=[Math]::Max(1,[int][Math]::Ceiling($rem/$rt));if($rm -ge 60){'~'+[int][Math]::Floor($rm/60)+'h '+($rm%60)+'m left'}else{'~'+$rm+'m left'}}else{'calculating ETA...'};Write-Host ('Progress: '+$qd.ToString('N0')+' / '+$qt.ToString('N0')+' ('+$pct+'%) | Served: '+$n+' ('+$mbt+' MB) | '+$rt+'/min ('+$mbs+' MB/s) | '+$eta+' | '+$fi.Name)}else{Write-Host ('Served '+$n+' photos ('+$mbt+' MB) | '+$rt+'/min ('+$mbs+' MB/s) | '+$fi.Name)}}}else{$res.StatusCode=404}}catch{try{$res.StatusCode=500}catch{}}finally{try{$res.OutputStream.Close()}catch{}try{$res.Close()}catch{}}}}finally{try{$h.Stop()}catch{}try{$h.Close()}catch{}}`;
         };
 
-        const checkLocalBridgeConnection = async (pathsToVerify = []) => {
+        const buildLocalBridgeCmdLauncher = (allowedRoots) => {
+          const one = buildLocalBridgeOneLiner(allowedRoots);
+          const cmdSafe = one.replace(/%/g, '%%').replace(/"/g, '\\"');
+          return [
+            '@echo off',
+            'title Family History Photos - Local Photo Bridge',
+            'echo Starting Family History Photos Local Photo Bridge...',
+            `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "${cmdSafe}"`,
+            'pause'
+          ].join('\r\n');
+        };
+
+        const bridgeFetch = (url, opts = {}) => fetch(url, { targetAddressSpace: 'loopback', ...opts });
+
+        const checkLocalBridgeConnection = async (pathsToVerify = [], timeoutMs = 4000) => {
           const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 2500) : null;
+          const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs) : null;
           try {
-            const pingResp = await fetch(
+            const pingResp = await bridgeFetch(
               `${_fhpLocalBridge.url}/ping?token=${encodeURIComponent(_fhpLocalBridge.token)}`,
               ctrl ? { signal: ctrl.signal } : undefined
             );
@@ -27696,7 +27745,7 @@
             _fhpLocalBridge.roots = Array.isArray(pingData.roots) ? pingData.roots : [];
             const cleanPaths = (Array.isArray(pathsToVerify) ? pathsToVerify : []).filter(Boolean);
             if (cleanPaths.length > 0) {
-              const chkResp = await fetch(
+              const chkResp = await bridgeFetch(
                 `${_fhpLocalBridge.url}/check-dirs?token=${encodeURIComponent(_fhpLocalBridge.token)}`,
                 {
                   method: 'POST',
@@ -27727,23 +27776,31 @@
           stopBridgeAutoPoll();
           bridgePollUntil = Date.now() + 300000;
           const pollOnce = async () => {
+            if (bridgePollInFlight) return;
             if (!overlay.isConnected || Date.now() > bridgePollUntil) {
               stopBridgeAutoPoll();
               return;
             }
-            const paths = typeof getPathsFn === 'function' ? getPathsFn() : [];
-            const res = await checkLocalBridgeConnection(paths);
-            if (res && res.ok) {
-              stopBridgeAutoPoll();
-              bridgeHintMsg = '';
-              accessStatusError = {
-                tone: 'success',
-                message: '✓ Windows Local Photo Bridge connected! Your Windows folders are ready — click Resume / Start Transfer below.'
-              };
-              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
-              await refreshSourceAccessChecklist();
+            bridgePollInFlight = true;
+            try {
+              const paths = typeof getPathsFn === 'function' ? getPathsFn() : [];
+              const res = await checkLocalBridgeConnection(paths, 4000);
+              if (res && res.ok) {
+                stopBridgeAutoPoll();
+                bridgeHintMsg = '';
+                accessStatusError = {
+                  tone: 'success',
+                  message: '✓ Windows Local Photo Bridge connected! Your Windows folders are ready — click Resume / Start Transfer below.'
+                };
+                if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+                await refreshSourceAccessChecklist();
+              }
+            } finally {
+              bridgePollInFlight = false;
             }
           };
+          bridgeFocusHandler = () => { pollOnce(); };
+          window.addEventListener('focus', bridgeFocusHandler);
           bridgePollTimer = setInterval(pollOnce, 2000);
           pollOnce();
         };
@@ -28460,7 +28517,7 @@
                   </div>
                   <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
                     <button type="button" class="btn sm primary" id="btn-con-bridge-copy" style="padding:4px 10px;font-size:11.5px;">📋 Copy PowerShell Bridge Command</button>
-                    <button type="button" class="btn sm" id="btn-con-bridge-dl" style="padding:4px 10px;font-size:11.5px;">⬇️ Download fhp-photo-bridge.ps1</button>
+                    <button type="button" class="btn sm" id="btn-con-bridge-dl" style="padding:4px 10px;font-size:11.5px;">⬇️ Download Start-Photo-Bridge.cmd (1-Click)</button>
                     <button type="button" class="btn sm" id="btn-con-bridge-check" style="padding:4px 10px;font-size:11.5px;">🔌 Check Connection</button>
                   </div>
                   ${bridgeHintMsg ? `<div style="font-size:11.5px;color:#1e40af;background:#dbeafe;border:1px solid #93c5fd;border-radius:6px;padding:6px 8px;line-height:1.45;">${esc(bridgeHintMsg)}</div>` : ''}
@@ -28523,17 +28580,17 @@
           const bridgeDlBtn = accessBoxEl.querySelector('#btn-con-bridge-dl');
           if (bridgeDlBtn) {
             bridgeDlBtn.onclick = async () => {
-              const scriptText = buildLocalBridgeScript(bridgeAllowedRoots);
-              const blob = new Blob([scriptText], { type: 'text/plain;charset=utf-8' });
+              const cmdText = buildLocalBridgeCmdLauncher(bridgeAllowedRoots);
+              const blob = new Blob([cmdText], { type: 'text/plain;charset=utf-8' });
               const url = URL.createObjectURL(blob);
               const a = document.createElement('a');
               a.href = url;
-              a.download = 'fhp-photo-bridge.ps1';
+              a.download = 'Start-Photo-Bridge.cmd';
               document.body.appendChild(a);
               a.click();
               a.remove();
               setTimeout(() => URL.revokeObjectURL(url), 4000);
-              bridgeHintMsg = '⬇️ Downloaded fhp-photo-bridge.ps1! Right-click it → Run with PowerShell, and leave that window open. Waiting for bridge connection...';
+              bridgeHintMsg = '⬇️ Downloaded Start-Photo-Bridge.cmd! Click it in Chrome\'s top-right Downloads bar to launch (if Windows SmartScreen asks, click More info → Run anyway). Or use Copy PowerShell Command with zero prompts.';
               await refreshSourceAccessChecklist();
               startBridgeAutoPoll(() => bridgeAllowedRoots);
             };
@@ -28544,7 +28601,7 @@
             bridgeCheckBtn.onclick = async () => {
               bridgeCheckBtn.disabled = true;
               bridgeCheckBtn.textContent = 'Checking...';
-              const res = await checkLocalBridgeConnection(bridgeAllowedRoots);
+              const res = await checkLocalBridgeConnection(bridgeAllowedRoots, 15000);
               if (res && res.ok) {
                 stopBridgeAutoPoll();
                 bridgeHintMsg = '';
@@ -30214,9 +30271,11 @@
             return await memReadSem.run(async () => {
               for (let attempt = 0; attempt < 2; attempt++) {
                 try {
+                  const doneQs = typeof processedCount === 'number' ? `&done=${processedCount}` : '';
+                  const totalQs = typeof total === 'number' ? `&total=${total}` : '';
                   const resp = await withTimeout(
-                    fetch(
-                      `${_fhpLocalBridge.url}/file?token=${encodeURIComponent(_fhpLocalBridge.token)}&path=${encodeURIComponent(winPath)}`,
+                    bridgeFetch(
+                      `${_fhpLocalBridge.url}/file?token=${encodeURIComponent(_fhpLocalBridge.token)}&path=${encodeURIComponent(winPath)}${doneQs}${totalQs}`,
                       signal ? { signal } : undefined
                     ),
                     60000,
