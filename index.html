@@ -4414,7 +4414,6 @@
       let _nasShareHandles = new Map();
       const NAS_PICKER_ID = 'nas_folder_picker';
       let _nasLastPickedHandle = null;
-      const LOCAL_PICKER_ID = 'local_folder_picker';
       let _localLastPickedHandle = null;
       const DEST_PICKER_ID = 'consolidate_dest_picker';
       let _nasClassicFileInput = null;
@@ -24774,37 +24773,46 @@
           throw new Error('Direct disk access requires Chrome or Microsoft Edge on desktop.');
         }
         const isDirHandle = (h) => Boolean(h && typeof h.getDirectoryHandle === 'function');
+        const rawKey = String((rowInfo && rowInfo.handleKey) || (rowInfo && rowInfo.pickName) || 'local').toLowerCase();
+        const cleanKey = rawKey.replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'local';
+        const perFolderId = `loc_${cleanKey.slice(-28)}`;
+
         let startIn = null;
-        if (rowInfo && rowInfo.handleKey) {
-          const segs = String(rowInfo.handleKey).split('/').filter(Boolean);
-          for (let len = segs.length; len >= 1 && !startIn; len--) {
-            const prefix = segs.slice(0, len).join('/');
-            for (let m = 0; m < extraHandleMaps.length; m++) {
-              const cand = extraHandleMaps[m] && extraHandleMaps[m].get(prefix);
-              if (isDirHandle(cand)) {
-                startIn = cand;
-                break;
-              }
+        const segs = rowInfo && rowInfo.handleKey
+          ? String(rowInfo.handleKey).split('/').filter(Boolean)
+          : (rowInfo && rowInfo.pickName ? [String(rowInfo.pickName).trim().toLowerCase()] : []);
+        for (let len = segs.length; len >= 1 && !startIn; len--) {
+          const prefix = segs.slice(0, len).join('/');
+          for (let m = 0; m < extraHandleMaps.length; m++) {
+            const cand = extraHandleMaps[m] && extraHandleMaps[m].get(prefix);
+            if (isDirHandle(cand)) {
+              startIn = cand;
+              break;
             }
-            if (!startIn && _localFolderHandles) {
-              const cand = _localFolderHandles.get(prefix);
-              if (isDirHandle(cand)) startIn = cand;
+          }
+          if (!startIn && _localFolderHandles) {
+            const cand = _localFolderHandles.get(prefix);
+            if (isDirHandle(cand)) startIn = cand;
+          }
+        }
+        if (!startIn) {
+          for (let s = segs.length - 1; s >= 0; s--) {
+            const seg = segs[s].toLowerCase();
+            if (/^(downloads|desktop|pictures|videos|music|documents)$/.test(seg)) {
+              startIn = seg;
+              break;
+            }
+            if (/^onedrive/.test(seg)) {
+              startIn = 'documents';
+              break;
             }
           }
         }
-        if (!startIn && rowInfo && rowInfo.pickName) {
-          const wk = String(rowInfo.pickName).trim().toLowerCase();
-          if (/^(pictures|documents|desktop|downloads|videos|music)$/.test(wk)) {
-            startIn = wk;
-          }
-        }
-        if (!startIn && isDirHandle(_localLastPickedHandle)) {
-          startIn = _localLastPickedHandle;
-        } else if (!startIn && isDirHandle(_writableLocalRootHandle)) {
-          startIn = _writableLocalRootHandle;
+        if (!startIn) {
+          startIn = 'desktop';
         }
 
-        const baseOpts = { mode, id: LOCAL_PICKER_ID };
+        const baseOpts = { mode, id: perFolderId };
         const fallbackErrors = new Set(['TypeError', 'DataError', 'NotFoundError', 'InvalidStateError']);
         const openWithBaseOpts = async () => {
           try {
@@ -27350,6 +27358,7 @@
               groupKey: `local:${curKey}`,
               handleKey: curKey,
               displayPath,
+              dispParts: dispParts.slice(),
               pickName,
               topRootLower: dirParts[0].toLowerCase(),
               depth,
@@ -27363,12 +27372,158 @@
             groupKey: `nas:${topLower}`,
             handleKey: topLower,
             displayPath: topSeg,
+            dispParts: [topSeg],
             pickName: topSeg,
             topRootLower: topLower,
             depth: 0,
             isSubfolder: false,
             isRootFiles: false
           };
+        };
+
+        const isWindowsPlatform = /\bWin/i.test((typeof navigator !== 'undefined' && (navigator.userAgent || navigator.platform)) || '');
+        const WIN_PROFILE_MARKER_RE = /^(onedrive(\s*-.*)?|appdata|downloads|documents|desktop|pictures|videos|music|qsync|contacts|favorites|links|saved games|crossdevice)$/i;
+        const detectWinProfileRoots = () => {
+          const roots = new Set();
+          if (!isWindowsPlatform || !Array.isArray(photoLibraryIndex.local)) return roots;
+          for (let i = 0; i < photoLibraryIndex.local.length; i++) {
+            const r = photoLibraryIndex.local[i];
+            if (!r) continue;
+            const parts = splitRecordDirParts(r);
+            if (parts.length >= 2) {
+              const p0 = parts[0];
+              if (!/^[a-z]:?$/i.test(p0) && p0.toLowerCase() !== 'users' && WIN_PROFILE_MARKER_RE.test(parts[1])) {
+                roots.add(p0.toLowerCase());
+              }
+            }
+          }
+          return roots;
+        };
+
+        const getRealExplorerPath = (source, info, winProfileRoots) => {
+          if (!info) return '';
+          const dp = Array.isArray(info.dispParts) && info.dispParts.length > 0 ? info.dispParts : [info.pickName || 'Photos'];
+          if (source === 'nas') {
+            const host = String(photoLibraryIndex.nasLabel || 'NAS').trim().replace(/^[\\/]+|[\\/]+$/g, '') || 'NAS';
+            return isWindowsPlatform ? `\\\\${host}\\${dp.join('\\')}` : `//${host}/${dp.join('/')}`;
+          }
+          if (!isWindowsPlatform) return dp.join('/');
+          if (/^[a-z]:?$/i.test(dp[0])) {
+            const drv = dp[0].replace(/:$/, '').toUpperCase();
+            return dp.length > 1 ? `${drv}:\\${dp.slice(1).join('\\')}` : `${drv}:\\`;
+          }
+          if (dp[0].toLowerCase() === 'users') {
+            return `C:\\Users\\${dp.slice(1).join('\\')}`;
+          }
+          if (winProfileRoots && winProfileRoots.has(info.topRootLower)) {
+            return `C:\\Users\\${dp.join('\\')}`;
+          }
+          return dp.join('\\');
+        };
+
+        let classicConnectInput = null;
+        const connectViaClassicFolderInput = (targetRow = null, suggestedCopyPath = '') => {
+          if (suggestedCopyPath && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(suggestedCopyPath).catch(() => {});
+          }
+          accessStatusError = {
+            tone: 'info',
+            message: suggestedCopyPath
+              ? `📋 Copied "${suggestedCopyPath}" to your clipboard! In the folder chooser popup, click the top address bar, press Ctrl+V then Enter, and click Upload / Select Folder.`
+              : 'Select your photo folder (or a parent folder like OneDrive) in the popup to load its photos directly.'
+          };
+          const liveBanner = accessBoxEl && accessBoxEl.querySelector('#con-access-status');
+          if (liveBanner) {
+            liveBanner.style.background = '#eff6ff';
+            liveBanner.style.borderColor = '#93c5fd';
+            liveBanner.style.color = '#1e3a8a';
+            liveBanner.textContent = accessStatusError.message;
+          } else if (accessBoxEl) {
+            refreshSourceAccessChecklist();
+          }
+
+          if (!classicConnectInput || !classicConnectInput.isConnected) {
+            classicConnectInput = document.createElement('input');
+            classicConnectInput.type = 'file';
+            classicConnectInput.multiple = true;
+            classicConnectInput.setAttribute('webkitdirectory', '');
+            classicConnectInput.setAttribute('directory', '');
+            classicConnectInput.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+            overlay.appendChild(classicConnectInput);
+          }
+          classicConnectInput.value = '';
+          classicConnectInput.onchange = async () => {
+            const rawFiles = classicConnectInput.files ? Array.from(classicConnectInput.files) : [];
+            classicConnectInput.value = '';
+            if (rawFiles.length === 0) return;
+
+            const byRelLower = new Map();
+            const bySubRelLower = new Map();
+            for (let i = 0; i < rawFiles.length; i++) {
+              const f = rawFiles[i];
+              const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+              const fSegs = rel.split('/').filter(Boolean);
+              if (fSegs.length === 0) continue;
+              const lowerJoined = fSegs.map((s) => s.toLowerCase()).join('/');
+              if (!byRelLower.has(lowerJoined)) byRelLower.set(lowerJoined, f);
+              if (fSegs.length > 1) {
+                const subJoined = fSegs.slice(1).map((s) => s.toLowerCase()).join('/');
+                if (!bySubRelLower.has(subJoined)) bySubRelLower.set(subJoined, f);
+              }
+            }
+
+            const targetSources = targetRow && targetRow.source === 'nas'
+              ? [['nas', photoLibraryIndex.nas]]
+              : [['local', photoLibraryIndex.local], ['nas', photoLibraryIndex.nas]];
+            let matchedCount = 0;
+            for (let sIdx = 0; sIdx < targetSources.length; sIdx++) {
+              const [srcKey, list] = targetSources[sIdx];
+              if (!Array.isArray(list)) continue;
+              for (let i = 0; i < list.length; i++) {
+                const r = list[i];
+                if (!r) continue;
+                const rawRel = String(r.webkitRelativePath || `${r.path || ''}/${r.name || ''}`).replace(/\\/g, '/');
+                const segs = rawRel.split('/').filter(Boolean).map((s) => s.toLowerCase());
+                let hit = null;
+                for (let st = 0; st < segs.length; st++) {
+                  const cand = byRelLower.get(segs.slice(st).join('/'));
+                  if (cand) {
+                    hit = cand;
+                    break;
+                  }
+                }
+                if (!hit && targetRow && targetRow.source === srcKey) {
+                  const rInfo = getSourceFolderInfo(srcKey, r);
+                  if (rInfo && rInfo.groupKey === targetRow.info.groupKey && segs.length > targetRow.info.depth + 1) {
+                    hit = bySubRelLower.get(segs.slice(targetRow.info.depth + 1).join('/')) || null;
+                  }
+                }
+                if (hit) {
+                  r.fileObj = hit;
+                  matchedCount++;
+                }
+              }
+            }
+
+            const topPicked = rawFiles[0] && rawFiles[0].webkitRelativePath
+              ? rawFiles[0].webkitRelativePath.split('/')[0]
+              : 'selected folder';
+            if (matchedCount > 0) {
+              accessStatusError = {
+                tone: 'success',
+                message: `✓ Connected ${matchedCount.toLocaleString()} photo${matchedCount === 1 ? '' : 's'} from "${topPicked}"! Those folders are now Ready.`
+              };
+              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+            } else {
+              accessStatusError = {
+                tone: 'error',
+                message: `Selected folder "${topPicked}" (${rawFiles.length.toLocaleString()} files) did not match the indexed photo paths${suggestedCopyPath ? ` for "${suggestedCopyPath}"` : ''}. Paste "${suggestedCopyPath || 'the exact folder path'}" (Ctrl+V) into Explorer's top address bar and select that folder.`
+              };
+            }
+            refreshPlanBanner();
+            await refreshSourceAccessChecklist();
+          };
+          classicConnectInput.click();
         };
 
         const autoSkipAppFolders = (items) => {
@@ -27519,13 +27674,30 @@
           const actionMode = modeSel.value === 'move' ? 'move' : 'copy';
           const activeCkpt = typeof getActiveCheckpointMap === 'function' ? await getActiveCheckpointMap() : new Map();
           if (mySeq !== accessRefreshSeq) return;
+          const winProfileRoots = detectWinProfileRoots();
           const groupMap = new Map();
           const activeGroupKeys = new Set();
           const childSubsByHandleKey = new Map();
 
+          const pushDistributedSample = (grp, rec) => {
+            const subKey = String(rec.path || '').toLowerCase();
+            if (grp.sampleRecs.length < 40) {
+              if (!grp.seenSampleDirs.has(subKey)) {
+                grp.seenSampleDirs.add(subKey);
+                grp.sampleRecs.push(rec);
+              } else if (grp.extraSampleRecs.length < 40) {
+                grp.extraSampleRecs.push(rec);
+              }
+            } else if (!grp.seenSampleDirs.has(subKey)) {
+              grp.seenSampleDirs.add(subKey);
+              const repIdx = grp.seenSampleDirs.size % 40;
+              grp.sampleRecs[repIdx] = rec;
+            }
+          };
+
           const ingestAccessRecord = (source, rec, isActivePass, itemEntry = null) => {
             if ((source !== 'local' && source !== 'nas') || !rec) return;
-            if (permMode !== 'readwrite' && rec.fileObj) return;
+            const needsDiskHandle = (permMode === 'readwrite' || !rec.fileObj);
             const info = getSourceFolderInfo(source, rec);
             if (!info) return;
             if (!isActivePass && !skippedSourceFolders.has(info.groupKey)) return;
@@ -27548,7 +27720,18 @@
 
             let grp = groupMap.get(info.groupKey);
             if (!grp) {
-              grp = { info, source, count: 0, remainingCount: 0, sampleRecs: [], fallbackSamples: [] };
+              grp = {
+                info,
+                source,
+                realPath: getRealExplorerPath(source, info, winProfileRoots),
+                count: 0,
+                remainingCount: 0,
+                needsHandleCount: 0,
+                sampleRecs: [],
+                extraSampleRecs: [],
+                seenSampleDirs: new Set(),
+                fallbackSamples: []
+              };
               groupMap.set(info.groupKey, grp);
             }
             grp.count++;
@@ -27568,8 +27751,11 @@
             }
             if (!isCkptDone) {
               grp.remainingCount++;
-              if (isActivePass && grp.sampleRecs.length < 10) grp.sampleRecs.push(rec);
-            } else if (isActivePass && grp.fallbackSamples.length < 10) {
+              if (needsDiskHandle) {
+                grp.needsHandleCount++;
+                if (isActivePass) pushDistributedSample(grp, rec);
+              }
+            } else if (isActivePass && grp.fallbackSamples.length < 15) {
               grp.fallbackSamples.push(rec);
             }
           };
@@ -27616,18 +27802,27 @@
 
           const rows = [];
           for (const grp of groupMap.values()) {
-            if (grp.sampleRecs.length < 10 && grp.fallbackSamples.length > 0) {
-              for (let f = 0; f < grp.fallbackSamples.length && grp.sampleRecs.length < 10; f++) {
+            if (grp.sampleRecs.length < 40 && grp.extraSampleRecs.length > 0) {
+              for (let e = 0; e < grp.extraSampleRecs.length && grp.sampleRecs.length < 40; e++) {
+                grp.sampleRecs.push(grp.extraSampleRecs[e]);
+              }
+            }
+            if (grp.sampleRecs.length < 40 && grp.fallbackSamples.length > 0) {
+              for (let f = 0; f < grp.fallbackSamples.length && grp.sampleRecs.length < 40; f++) {
                 grp.sampleRecs.push(grp.fallbackSamples[f]);
               }
             }
             const isSkipped = skippedSourceFolders.has(grp.info.groupKey);
             let candidate = null;
             let state = 'needs_pick';
+            let viaClassicFiles = false;
             if (isSkipped) {
               state = 'skipped';
             } else if (grp.remainingCount === 0 && grp.count > 0) {
               state = 'done_ckpt';
+            } else if (grp.needsHandleCount === 0 && grp.remainingCount > 0) {
+              state = 'ready';
+              viaClassicFiles = true;
             } else {
               candidate = getCandidateHandleForGroup(grp.source, grp.info);
               if (candidate) {
@@ -27648,7 +27843,7 @@
               ? (childSubsByHandleKey.get(grp.info.handleKey)?.size || 0)
               : 0;
             const isAppSystem = grp.source === 'local' && isAppOrSystemFolder(grp.info);
-            rows.push({ ...grp, candidate, state, canSplit: subCount >= 1, isAppSystem });
+            rows.push({ ...grp, candidate, state, viaClassicFiles, canSplit: subCount >= 1, isAppSystem });
           }
 
           if (mySeq !== accessRefreshSeq) return;
@@ -27667,10 +27862,20 @@
           const unskippedAppRows = activeRows.filter((r) => r.isAppSystem && r.state !== 'done_ckpt');
           const unreadyRows = activeRows.filter((r) => r.state !== 'ready' && r.state !== 'done_ckpt');
           const needsPermRows = activeRows.filter((r) => r.state === 'needs_perm' && r.candidate);
-          const hasNasActive = activeRows.some((r) => r.source === 'nas');
-          const unreadyLocalRows = hasNasActive ? unreadyRows.filter((r) => r.source === 'local') : [];
+          const unreadyLocalRows = unreadyRows.filter((r) => r.source === 'local');
           const skippedAppRows = rows.filter((r) => r.state === 'skipped' && r.isAppSystem);
           const skippedAppPhotos = skippedAppRows.reduce((sum, r) => sum + r.count, 0);
+
+          let suggestedBatchLocalPath = '';
+          if (unreadyLocalRows.length > 0) {
+            const firstOneDrive = unreadyLocalRows.find((r) => Array.isArray(r.info.dispParts) && r.info.dispParts.some((p) => /^onedrive/i.test(p)));
+            if (firstOneDrive && isWindowsPlatform && winProfileRoots.has(firstOneDrive.info.topRootLower)) {
+              const odIdx = firstOneDrive.info.dispParts.findIndex((p) => /^onedrive/i.test(p));
+              suggestedBatchLocalPath = `C:\\Users\\${firstOneDrive.info.dispParts.slice(0, odIdx + 1).join('\\')}`;
+            } else {
+              suggestedBatchLocalPath = unreadyLocalRows[0].realPath || '';
+            }
+          }
 
           accessBoxEl.hidden = false;
           accessBoxEl.style.display = 'flex';
@@ -27680,56 +27885,86 @@
           const headerText = activeRows.length === 0
             ? '🔑 Source Folder Access — All local/NAS source folders are skipped'
             : (allReady
-              ? `🔑 Source Folder Access — All ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} ready`
-              : `🔑 Source Folder Access — ${readyCount} of ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} ready`);
+              ? `🔑 Source Folder Access — All ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} connected & ready`
+              : `🔑 Source Folder Access — ${readyCount} of ${activeRows.length} folder${activeRows.length === 1 ? '' : 's'} connected`);
 
           const quickButtonsHtml = [
-            needsPermRows.length >= 2
-              ? `<button type="button" class="btn primary" id="btn-con-allow-all" style="padding:3px 9px;font-size:11.5px;">🔓 Allow All Saved (${needsPermRows.length})</button>`
+            needsPermRows.length >= 1
+              ? `<button type="button" class="btn primary" id="btn-con-allow-all" style="padding:4px 10px;font-size:11.5px;">🔓 Reconnect Saved Folder${needsPermRows.length === 1 ? '' : 's'} (${needsPermRows.length})</button>`
+              : '',
+            permMode !== 'readwrite' && unreadyLocalRows.length > 0
+              ? `<button type="button" class="btn primary" id="btn-con-classic-batch" style="padding:4px 10px;font-size:11.5px;" title="Pick a folder (or parent folder like OneDrive or Downloads) to load all its photos in 1 step — works even on folders Chrome blocks">📂 Load PC Folder(s) via Classic Reader</button>`
               : '',
             unskippedAppRows.length > 0
-              ? `<button type="button" class="btn" id="btn-con-skip-app" style="padding:3px 9px;font-size:11.5px;">🧹 Skip App &amp; System (${unskippedAppRows.length})</button>`
-              : '',
-            unreadyLocalRows.length > 0 && unreadyLocalRows.length < unreadyRows.length
-              ? `<button type="button" class="btn" id="btn-con-skip-unready-local" style="padding:3px 9px;font-size:11.5px;">⏭ Skip Unready PC Folders (${unreadyLocalRows.length})</button>`
-              : '',
-            unreadyRows.length > 0
-              ? `<button type="button" class="btn" id="btn-con-skip-unready" style="padding:3px 9px;font-size:11.5px;">⏭ Skip Remaining Unready (${unreadyRows.length})</button>`
+              ? `<button type="button" class="btn" id="btn-con-skip-app" style="padding:3px 9px;font-size:11.5px;">🧹 Hide App &amp; System (${unskippedAppRows.length})</button>`
               : ''
           ].filter(Boolean).join('');
 
           const autoSkipNoteHtml = skippedAppRows.length > 0
-            ? `<div style="font-size:11.5px;color:#166534;background:#dcfce7;border:1px solid #bbf7d0;border-radius:6px;padding:5px 8px;">🧹 Auto-skipped <strong>${skippedAppRows.length}</strong> app/system folder${skippedAppRows.length === 1 ? '' : 's'} (<strong>${skippedAppPhotos.toLocaleString()}</strong> program files like <code>.antigravity</code> / <code>Android</code> / <code>AppData</code> / <code>CrossDevice</code>). Click <strong>↩ Include</strong> on any row below if you ever want it back.</div>`
+            ? `<div style="font-size:11.5px;color:#166534;background:#dcfce7;border:1px solid #bbf7d0;border-radius:6px;padding:5px 8px;">🧹 Auto-excluded <strong>${skippedAppRows.length}</strong> program/system folder${skippedAppRows.length === 1 ? '' : 's'} (<strong>${skippedAppPhotos.toLocaleString()}</strong> app files like <code>.antigravity</code> / <code>Android</code> / <code>AppData</code> / <code>CrossDevice</code>). Click <strong>↩ Include</strong> on any row below if you want it included.</div>`
             : '';
 
-          const statusAlertHtml = accessStatusError
-            ? `<div id="con-access-status" style="padding:7px 9px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span style="flex:1;min-width:200px;">${esc(accessStatusError.message)}</span>${accessStatusError.skipGroupKey ? `<button type="button" class="btn sm" id="btn-con-status-skip" style="padding:3px 9px;font-size:11.5px;flex-shrink:0;">⏭ Skip "${esc(accessStatusError.skipLabel || 'Folder')}"</button>` : ''}</div>`
-            : '';
+          let statusAlertHtml = '';
+          if (accessStatusError) {
+            const tone = accessStatusError.tone || 'error';
+            const bg = tone === 'success' ? '#dcfce7' : (tone === 'info' ? '#eff6ff' : '#fef2f2');
+            const bd = tone === 'success' ? '#86efac' : (tone === 'info' ? '#93c5fd' : '#fecaca');
+            const fg = tone === 'success' ? '#14532d' : (tone === 'info' ? '#1e3a8a' : '#991b1b');
+            const extraBtns = [];
+            if (accessStatusError.classicRow) {
+              extraBtns.push(`<button type="button" class="btn sm primary" id="btn-con-status-classic" style="padding:3px 9px;font-size:11.5px;">📂 Load "${esc(accessStatusError.classicRow.info.pickName)}" via Classic Reader</button>`);
+            }
+            if (accessStatusError.useAnywayHandle && accessStatusError.useAnywayRow) {
+              extraBtns.push(`<button type="button" class="btn sm" id="btn-con-status-use-anyway" style="padding:3px 9px;font-size:11.5px;">✓ Use "${esc(accessStatusError.useAnywayHandle.name)}" Anyway</button>`);
+            }
+            statusAlertHtml = `<div id="con-access-status" style="padding:8px 10px;border-radius:6px;background:${bg};border:1px solid ${bd};color:${fg};font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><span style="flex:1;min-width:220px;line-height:1.45;">${esc(accessStatusError.message)}</span>${extraBtns.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;">${extraBtns.join('')}</div>` : ''}</div>`;
+          }
 
           accessBoxEl.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong style="font-size:12.5px;color:${allReady ? '#166534' : '#92400e'};">${esc(headerText)}</strong>
               ${quickButtonsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${quickButtonsHtml}</div>` : ''}
             </div>
-            <div style="font-size:11.5px;color:#475569;line-height:1.4;">
-              Unready folders are shown first so you never have to scroll past ready ones. Your Skip &amp; Split choices are saved automatically across restarts, and folders already finished in the checkpoint need zero clicks. When locating another NAS share, Windows opens at your last NAS folder — click your NAS name in the Explorer address bar (or ↑ Up) to pick a sibling share.
+            <div style="font-size:11.5px;color:#475569;line-height:1.45;">
+              Clicking <strong>📁 Connect</strong> automatically copies that row's exact folder path to your clipboard — in the Windows Explorer popup, click the top address bar, press <code>Ctrl+V</code> + <code>Enter</code>, and click <strong>Select Folder</strong>. Once connected via <strong>📁 Connect</strong>, folders stay saved for 1-click reconnect. (If Chrome blocks a Windows folder like <code>Downloads</code> or <code>OneDrive</code>, use <strong>📂 Classic</strong>.)
             </div>
             ${autoSkipNoteHtml}
             ${statusAlertHtml}
-            <div id="con-access-list" style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px;"></div>
+            <div id="con-access-list" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px;"></div>
           `;
 
-          const statusSkipBtn = accessBoxEl.querySelector('#btn-con-status-skip');
-          if (statusSkipBtn && accessStatusError && accessStatusError.skipGroupKey) {
-            statusSkipBtn.onclick = async () => {
-              const gk = accessStatusError.skipGroupKey;
-              explicitlyIncludedFolders.delete(gk);
-              skippedSourceFolders.add(gk);
-              accessStatusError = null;
-              saveConsolidatePrefs();
-              refreshPlanBanner();
+          const statusClassicBtn = accessBoxEl.querySelector('#btn-con-status-classic');
+          if (statusClassicBtn && accessStatusError && accessStatusError.classicRow) {
+            const targetR = accessStatusError.classicRow;
+            statusClassicBtn.onclick = () => connectViaClassicFolderInput(targetR, targetR.realPath);
+          }
+
+          const statusUseAnywayBtn = accessBoxEl.querySelector('#btn-con-status-use-anyway');
+          if (statusUseAnywayBtn && accessStatusError && accessStatusError.useAnywayHandle && accessStatusError.useAnywayRow) {
+            const pickedH = accessStatusError.useAnywayHandle;
+            const targetR = accessStatusError.useAnywayRow;
+            statusUseAnywayBtn.onclick = async () => {
+              const pLower = String(pickedH.name || '').trim().toLowerCase();
+              if (targetR.source === 'local') {
+                grantedLocalHandles.set(targetR.info.handleKey, pickedH);
+                await saveLocalFolderHandleToDb(pickedH, targetR.info.handleKey);
+              } else {
+                grantedNasHandles.set(targetR.info.handleKey, pickedH);
+                if (pLower) grantedNasHandles.set(pLower, pickedH);
+                await saveNasRootHandleToDb(pickedH, targetR.info.handleKey);
+              }
+              accessStatusError = {
+                tone: 'success',
+                message: `✓ Connected "${pickedH.name}" for "${targetR.realPath || targetR.info.displayPath}". Every available photo inside it will be copied.`
+              };
+              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
               await refreshSourceAccessChecklist();
             };
+          }
+
+          const classicBatchBtn = accessBoxEl.querySelector('#btn-con-classic-batch');
+          if (classicBatchBtn) {
+            classicBatchBtn.onclick = () => connectViaClassicFolderInput(null, suggestedBatchLocalPath);
           }
 
           const allowAllBtn = accessBoxEl.querySelector('#btn-con-allow-all');
@@ -27784,70 +28019,12 @@
               await refreshSourceAccessChecklist();
             };
           }
-          const skipUnreadyLocalBtn = accessBoxEl.querySelector('#btn-con-skip-unready-local');
-          if (skipUnreadyLocalBtn) {
-            skipUnreadyLocalBtn.onclick = async () => {
-              for (const r of unreadyLocalRows) {
-                explicitlyIncludedFolders.delete(r.info.groupKey);
-                skippedSourceFolders.add(r.info.groupKey);
-              }
-              accessStatusError = null;
-              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
-              saveConsolidatePrefs();
-              refreshPlanBanner();
-              await refreshSourceAccessChecklist();
-            };
-          }
-          const skipUnreadyQuickBtn = accessBoxEl.querySelector('#btn-con-skip-unready');
-          if (skipUnreadyQuickBtn) {
-            skipUnreadyQuickBtn.onclick = async () => {
-              for (let pass = 0; pass < 8; pass++) {
-                const curPlan = getCurrentPlan();
-                const candidateMap = new Map();
-                for (let i = 0; i < curPlan.uniqueItems.length; i++) {
-                  const it = curPlan.uniqueItems[i];
-                  if ((it.source !== 'local' && it.source !== 'nas') || !it.rec) continue;
-                  if (permMode !== 'readwrite' && it.rec.fileObj) continue;
-                  if (activeCkpt && activeCkpt.size > 0) {
-                    const ck = activeCkpt.get(makeConsolidateItemSig(it));
-                    if (ck && (actionMode !== 'move' || ck.mv === 1)) continue;
-                  }
-                  const info = getSourceFolderInfo(it.source, it.rec);
-                  if (info && !skippedSourceFolders.has(info.groupKey) && !candidateMap.has(info.groupKey)) {
-                    candidateMap.set(info.groupKey, { source: it.source, info });
-                  }
-                }
-                let newlySkipped = 0;
-                for (const entry of candidateMap.values()) {
-                  const cand = getCandidateHandleForGroup(entry.source, entry.info);
-                  let ready = false;
-                  if (cand) {
-                    try {
-                      ready = typeof cand.queryPermission !== 'function'
-                        || (await cand.queryPermission({ mode: permMode })) === 'granted';
-                    } catch (_) {}
-                  }
-                  if (!ready) {
-                    explicitlyIncludedFolders.delete(entry.info.groupKey);
-                    skippedSourceFolders.add(entry.info.groupKey);
-                    newlySkipped++;
-                  }
-                }
-                if (newlySkipped === 0) break;
-              }
-              accessStatusError = null;
-              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
-              saveConsolidatePrefs();
-              refreshPlanBanner();
-              await refreshSourceAccessChecklist();
-            };
-          }
 
           const listEl = accessBoxEl.querySelector('#con-access-list');
           for (const row of rows) {
             const rowEl = document.createElement('div');
             const isGreen = row.state === 'ready' || row.state === 'done_ckpt';
-            rowEl.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;background:${row.state === 'skipped' ? '#f1f5f9' : '#ffffff'};border:1px solid ${isGreen ? '#86efac' : '#cbd5e1'};`;
+            rowEl.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 9px;border-radius:7px;background:${row.state === 'skipped' ? '#f1f5f9' : '#ffffff'};border:1px solid ${isGreen ? '#86efac' : '#cbd5e1'};`;
             const icon = row.source === 'nas' ? '🖥️' : '📁';
             const srcBadgeHtml = row.source === 'nas'
               ? '<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:#dbeafe;color:#1e40af;font-weight:700;">NAS</span>'
@@ -27860,18 +28037,160 @@
               : (row.remainingCount < row.count && activeCkpt.size > 0
                 ? `(${row.remainingCount.toLocaleString()} left of ${row.count.toLocaleString()})`
                 : `(${row.count.toLocaleString()} photo${row.count === 1 ? '' : 's'})`);
+            const shownPath = row.realPath || row.info.displayPath;
             const leftEl = document.createElement('div');
-            leftEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex:1;min-width:180px;font-size:12px;flex-wrap:wrap;';
-            leftEl.innerHTML = `<span>${icon}</span>${srcBadgeHtml}<strong style="${row.state === 'skipped' ? 'color:#64748b;text-decoration:line-through;' : 'color:#0f172a;'}">${esc(row.info.displayPath)}</strong><span class="muted" style="font-size:11px;">${esc(countText)}</span>${appPillHtml}`;
+            leftEl.style.cssText = 'display:flex;flex-direction:column;gap:2px;flex:1;min-width:210px;font-size:12px;';
+            const topLine = document.createElement('div');
+            topLine.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+            topLine.innerHTML = `<span>${icon}</span>${srcBadgeHtml}<strong style="${row.state === 'skipped' ? 'color:#64748b;text-decoration:line-through;' : 'color:#0f172a;'}">${esc(row.info.pickName)}</strong><span class="muted" style="font-size:11px;">${esc(countText)}</span>${appPillHtml}`;
+            const pathLine = document.createElement('div');
+            pathLine.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-left:2px;';
+            const pathCode = document.createElement('code');
+            pathCode.style.cssText = 'font-size:11px;color:#334155;background:#f1f5f9;padding:1px 5px;border-radius:4px;word-break:break-all;';
+            pathCode.textContent = shownPath;
+            pathLine.appendChild(pathCode);
+            if (row.state !== 'ready' && row.state !== 'done_ckpt' && row.state !== 'skipped' && shownPath) {
+              const copyPathBtn = document.createElement('button');
+              copyPathBtn.type = 'button';
+              copyPathBtn.className = 'btn';
+              copyPathBtn.style.cssText = 'padding:1px 6px;font-size:10.5px;height:20px;';
+              copyPathBtn.textContent = '📋 Copy Path';
+              copyPathBtn.title = `Copy "${shownPath}" so you can paste (Ctrl+V) it into Windows Explorer's address bar`;
+              copyPathBtn.onclick = () => {
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                  navigator.clipboard.writeText(shownPath).then(() => {
+                    copyPathBtn.textContent = '✓ Copied!';
+                    setTimeout(() => { if (copyPathBtn.isConnected) copyPathBtn.textContent = '📋 Copy Path'; }, 1800);
+                  }).catch(() => {});
+                }
+              };
+              pathLine.appendChild(copyPathBtn);
+            }
+            leftEl.append(topLine, pathLine);
 
             const actEl = document.createElement('div');
             actEl.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+
+            const attachConnectHandler = (btnEl) => {
+              btnEl.onclick = async () => {
+                if (btnEl.dataset.picking === '1') return;
+                btnEl.dataset.picking = '1';
+                btnEl.disabled = true;
+                if (shownPath && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                  navigator.clipboard.writeText(shownPath).catch(() => {});
+                }
+                const liveBanner = accessBoxEl && accessBoxEl.querySelector('#con-access-status');
+                const hintMsg = shownPath
+                  ? `📋 Copied "${shownPath}" to clipboard — in Windows Explorer, click the top address bar, press Ctrl+V then Enter, and click Select Folder.`
+                  : `Select "${row.info.pickName}" in the folder chooser.`;
+                if (liveBanner) {
+                  liveBanner.style.background = '#eff6ff';
+                  liveBanner.style.borderColor = '#93c5fd';
+                  liveBanner.style.color = '#1e3a8a';
+                  liveBanner.textContent = hintMsg;
+                }
+                try {
+                  const picked = row.source === 'nas'
+                    ? await pickNasDirectory(permMode, row.info.handleKey)
+                    : await pickLocalDirectory(permMode, row.info, [grantedLocalHandles]);
+                  const pickedLower = String(picked.name || '').trim().toLowerCase();
+                  if (row.sampleRecs.length > 0) {
+                    let matched = false;
+                    for (let s = 0; s < row.sampleRecs.length; s++) {
+                      try {
+                        await resolveLocalFileInRoot(picked, row.sampleRecs[s], null, row.info.depth + 1);
+                        matched = true;
+                        break;
+                      } catch (probeErr) {
+                        if (probeErr && probeErr.name !== 'NotFoundError') throw probeErr;
+                      }
+                    }
+                    if (!matched) {
+                      const ex = row.sampleRecs[0];
+                      const exRaw = String(ex.webkitRelativePath || ex.name || '').replace(/\\/g, '/');
+                      const exSegs = exRaw.split('/').filter(Boolean);
+                      const relInside = row.source === 'local' && exSegs.length > row.info.depth + 1
+                        ? exSegs.slice(row.info.depth + 1).join(isWindowsPlatform ? '\\' : '/')
+                        : exRaw;
+                      let nasHint = '';
+                      if (row.source === 'local' && pickedLower) {
+                        const nasShareSet = new Set(Array.from(_nasShareHandles.keys()));
+                        if (Array.isArray(photoLibraryIndex.nas)) {
+                          for (let ni = 0; ni < photoLibraryIndex.nas.length; ni++) {
+                            const nr = photoLibraryIndex.nas[ni];
+                            const nseg = String((nr && (nr.webkitRelativePath || nr.path)) || '').replace(/\\/g, '/').split('/').filter(Boolean)[0];
+                            if (nseg) nasShareSet.add(nseg.toLowerCase());
+                          }
+                        }
+                        if (nasShareSet.has(pickedLower) && pickedLower !== row.info.pickName.toLowerCase()) {
+                          nasHint = ` ("${picked.name}" looks like a NAS share, whereas this folder is on This PC.)`;
+                        }
+                      }
+                      accessStatusError = {
+                        tone: 'error',
+                        message: `Selected folder "${picked.name}" did not contain expected sample photo "${relInside}" from "${shownPath}".${nasHint} Click Connect again, paste "${shownPath}" (Ctrl+V) into Explorer's top address bar, press Enter, and click Select Folder — or if some files in this folder were reorganized, click Use "${picked.name}" Anyway.`,
+                        useAnywayHandle: picked,
+                        useAnywayRow: row,
+                        classicRow: permMode !== 'readwrite' ? row : null
+                      };
+                      await refreshSourceAccessChecklist();
+                      return;
+                    }
+                  }
+                  if (row.source === 'local') {
+                    grantedLocalHandles.set(row.info.handleKey, picked);
+                    await saveLocalFolderHandleToDb(picked, row.info.handleKey);
+                    const keySegs = String(row.info.handleKey || '').split('/').filter(Boolean);
+                    const ancIdx = pickedLower ? keySegs.findIndex((seg) => seg === pickedLower) : -1;
+                    if (ancIdx !== -1 && ancIdx < keySegs.length - 1) {
+                      const ancKey = keySegs.slice(0, ancIdx + 1).join('/');
+                      grantedLocalHandles.set(ancKey, picked);
+                      await saveLocalFolderHandleToDb(picked, ancKey);
+                    }
+                    if (pickedLower && !row.info.isSubfolder) {
+                      grantedLocalHandles.set(pickedLower, picked);
+                    }
+                  } else {
+                    grantedNasHandles.set(row.info.handleKey, picked);
+                    if (pickedLower) grantedNasHandles.set(pickedLower, picked);
+                    await saveNasRootHandleToDb(picked, row.info.handleKey);
+                  }
+                  accessStatusError = null;
+                  if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+                  await refreshSourceAccessChecklist();
+                } catch (err) {
+                  if (err && err.name === 'AbortError') return;
+                  const msg = (err && err.message) ? err.message : String(err || 'Could not open folder');
+                  if (err && err.name === 'InvalidStateError') {
+                    accessStatusError = { tone: 'error', message: '⚠️ A folder picker dialog is already active. Please close any hidden File Explorer dialog (or reload this tab) and try again.' };
+                  } else if ((err && err.name === 'SecurityError') || /SecurityError|system files/i.test(msg)) {
+                    accessStatusError = {
+                      tone: 'error',
+                      message: permMode !== 'readwrite'
+                        ? `⚠️ Chrome restricts direct folder access to "${shownPath}" ("contains system files"). Click "📂 Load via Classic Reader" right here — Classic Reader bypasses Chrome's block and loads your "${row.info.pickName}" photos immediately!`
+                        : `⚠️ Chrome restricts direct write/move access to system/synced folder "${shownPath}". Switch Action Mode to Copy Unique Photos to load it via Classic Reader${row.canSplit ? ', or click "📂 Split" to connect individual subfolders' : ''}.`,
+                      classicRow: permMode !== 'readwrite' ? row : null
+                    };
+                  } else {
+                    accessStatusError = {
+                      tone: 'error',
+                      message: `⚠️ ${msg}`,
+                      classicRow: permMode !== 'readwrite' ? row : null
+                    };
+                  }
+                  await refreshSourceAccessChecklist();
+                } finally {
+                  delete btnEl.dataset.picking;
+                  btnEl.disabled = false;
+                }
+              };
+            };
 
             if (row.state === 'skipped') {
               const lbl = document.createElement('span');
               lbl.className = 'muted';
               lbl.style.fontSize = '11px';
-              lbl.textContent = 'Skipped';
+              lbl.textContent = 'Excluded';
               const incBtn = document.createElement('button');
               incBtn.type = 'button';
               incBtn.className = 'btn';
@@ -27893,7 +28212,7 @@
               const skipBtn = document.createElement('button');
               skipBtn.type = 'button';
               skipBtn.className = 'btn';
-              skipBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              skipBtn.style.cssText = 'padding:3px 8px;font-size:11px;color:#64748b;';
               skipBtn.textContent = 'Skip';
               skipBtn.onclick = async () => {
                 explicitlyIncludedFolders.delete(row.info.groupKey);
@@ -27907,11 +28226,11 @@
             } else if (row.state === 'ready') {
               const badge = document.createElement('span');
               badge.style.cssText = 'font-size:11.5px;font-weight:700;color:#15803d;';
-              badge.textContent = '✓ Ready';
+              badge.textContent = row.viaClassicFiles ? '✓ Ready (loaded)' : '✓ Connected';
               const skipBtn = document.createElement('button');
               skipBtn.type = 'button';
               skipBtn.className = 'btn';
-              skipBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              skipBtn.style.cssText = 'padding:3px 8px;font-size:11px;color:#64748b;';
               skipBtn.textContent = 'Skip';
               skipBtn.onclick = async () => {
                 explicitlyIncludedFolders.delete(row.info.groupKey);
@@ -27928,7 +28247,7 @@
                 allowBtn.type = 'button';
                 allowBtn.className = 'btn primary';
                 allowBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
-                allowBtn.textContent = `🔓 Allow "${row.info.pickName}"`;
+                allowBtn.textContent = `🔓 Reconnect "${row.info.pickName}"`;
                 allowBtn.onclick = async () => {
                   if (allowBtn.dataset.picking === '1') return;
                   allowBtn.dataset.picking = '1';
@@ -27952,149 +28271,56 @@
                       return;
                     }
                     accessStatusError = {
-                      message: `Permission for "${row.info.pickName}" was not granted — click Locate to pick the folder directly.`,
-                      skipGroupKey: row.info.groupKey,
-                      skipLabel: row.info.displayPath
+                      tone: 'info',
+                      message: `Browser permission prompt for "${row.info.pickName}" was closed — click "🔓 Reconnect" to authorize it, or "📁 Change..." to re-select its folder.`
                     };
                   } catch (err) {
                     accessStatusError = {
-                      message: `Could not reopen "${row.info.pickName}": ${(err && err.message) || err}. Click Locate to pick the folder directly.`,
-                      skipGroupKey: row.info.groupKey,
-                      skipLabel: row.info.displayPath
+                      tone: 'error',
+                      message: `Could not wake saved handle for "${row.info.pickName}": ${(err && err.message) || err}. Click "📁 Change..." to re-select "${shownPath}".`
                     };
                   } finally {
                     delete allowBtn.dataset.picking;
                     allowBtn.disabled = false;
                   }
-                  const pickLower = row.info.pickName.toLowerCase();
-                  if (row.source === 'local') {
-                    grantedLocalHandles.delete(row.info.handleKey);
-                    _localFolderHandles.delete(row.info.handleKey);
-                    if (!row.info.isSubfolder) {
-                      grantedLocalHandles.delete(pickLower);
-                      _localFolderHandles.delete(pickLower);
-                      if (_writableLocalRootHandle === row.candidate) _writableLocalRootHandle = null;
-                    }
-                  } else {
-                    grantedNasHandles.delete(row.info.handleKey);
-                    grantedNasHandles.delete(pickLower);
-                    _nasShareHandles.delete(row.info.handleKey);
-                    _nasShareHandles.delete(pickLower);
-                    if (_nasRootDirHandle === row.candidate) _nasRootDirHandle = null;
-                  }
                   await refreshSourceAccessChecklist();
                 };
-                actEl.appendChild(allowBtn);
+                const changeBtn = document.createElement('button');
+                changeBtn.type = 'button';
+                changeBtn.className = 'btn';
+                changeBtn.style.cssText = 'padding:3px 8px;font-size:11px;';
+                changeBtn.textContent = '📁 Change...';
+                attachConnectHandler(changeBtn);
+                actEl.append(allowBtn, changeBtn);
               } else {
                 const locateBtn = document.createElement('button');
                 locateBtn.type = 'button';
                 locateBtn.className = 'btn primary';
                 locateBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
-                locateBtn.textContent = `📁 Locate "${row.info.pickName}"...`;
-                locateBtn.onclick = async () => {
-                  if (locateBtn.dataset.picking === '1') return;
-                  locateBtn.dataset.picking = '1';
-                  locateBtn.disabled = true;
-                  try {
-                    const picked = row.source === 'nas'
-                      ? await pickNasDirectory(permMode, row.info.handleKey)
-                      : await pickLocalDirectory(permMode, row.info, [grantedLocalHandles]);
-                    const pickedLower = String(picked.name || '').trim().toLowerCase();
-                    if (row.sampleRecs.length > 0) {
-                      let matched = false;
-                      for (let s = 0; s < row.sampleRecs.length; s++) {
-                        try {
-                          await resolveLocalFileInRoot(picked, row.sampleRecs[s], null, row.info.depth + 1);
-                          matched = true;
-                          break;
-                        } catch (probeErr) {
-                          if (probeErr && probeErr.name !== 'NotFoundError') throw probeErr;
-                        }
-                      }
-                      if (!matched) {
-                        const ex = row.sampleRecs[0];
-                        let nasHint = '';
-                        if (row.source === 'local' && pickedLower) {
-                          const nasShareSet = new Set(Array.from(_nasShareHandles.keys()));
-                          if (Array.isArray(photoLibraryIndex.nas)) {
-                            for (let ni = 0; ni < photoLibraryIndex.nas.length; ni++) {
-                              const nr = photoLibraryIndex.nas[ni];
-                              const nseg = String((nr && (nr.webkitRelativePath || nr.path)) || '').replace(/\\/g, '/').split('/').filter(Boolean)[0];
-                              if (nseg) nasShareSet.add(nseg.toLowerCase());
-                            }
-                          }
-                          if (nasShareSet.has(pickedLower)) {
-                            nasHint = ` (Careful: "${picked.name}" looks like your NAS share — this row is for This PC!)`;
-                          }
-                        }
-                        accessStatusError = {
-                          message: row.source === 'local'
-                            ? `⚠️ "${picked.name}" is NOT the "${row.info.displayPath}" folder from This PC (could not find "${ex.webkitRelativePath || ex.name}").${nasHint} Make sure you pick from This PC (C:\\Users\\...), or click Skip.`
-                            : `⚠️ "${picked.name}" did not contain "${ex.webkitRelativePath || ex.name}". Pick your "${row.info.pickName}" NAS share folder (or click Skip).`,
-                          skipGroupKey: row.info.groupKey,
-                          skipLabel: row.info.displayPath
-                        };
-                        await refreshSourceAccessChecklist();
-                        return;
-                      }
-                    }
-                    if (row.source === 'local') {
-                      grantedLocalHandles.set(row.info.handleKey, picked);
-                      await saveLocalFolderHandleToDb(picked, row.info.handleKey);
-                      const keySegs = String(row.info.handleKey || '').split('/').filter(Boolean);
-                      const ancIdx = pickedLower ? keySegs.findIndex((seg) => seg === pickedLower) : -1;
-                      if (ancIdx !== -1 && ancIdx < keySegs.length - 1) {
-                        const ancKey = keySegs.slice(0, ancIdx + 1).join('/');
-                        grantedLocalHandles.set(ancKey, picked);
-                        await saveLocalFolderHandleToDb(picked, ancKey);
-                      }
-                      if (pickedLower && !row.info.isSubfolder) {
-                        grantedLocalHandles.set(pickedLower, picked);
-                      }
-                    } else {
-                      grantedNasHandles.set(row.info.handleKey, picked);
-                      if (pickedLower) grantedNasHandles.set(pickedLower, picked);
-                      await saveNasRootHandleToDb(picked, row.info.handleKey);
-                    }
-                    accessStatusError = null;
-                    if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
-                    await refreshSourceAccessChecklist();
-                  } catch (err) {
-                    if (err && err.name === 'AbortError') return;
-                    const msg = (err && err.message) ? err.message : String(err || 'Could not open folder');
-                    if (err && err.name === 'InvalidStateError') {
-                      accessStatusError = { message: '⚠️ A folder picker dialog is already active. Please close any hidden File Explorer dialog (or reload this tab) and try again.' };
-                    } else if ((err && err.name === 'SecurityError') || /SecurityError|system files/i.test(msg)) {
-                      accessStatusError = {
-                        message: row.canSplit
-                          ? `⚠️ Chrome blocks opening system/user root folder "${row.info.pickName}". Click "📂 Split" to grant its individual photo subfolders, or click "Skip".`
-                          : `⚠️ Chrome blocks opening system/user root folder "${row.info.pickName}". Click "Skip" to exclude it and continue with your other folders.`,
-                        skipGroupKey: row.info.groupKey,
-                        skipLabel: row.info.displayPath
-                      };
-                    } else {
-                      accessStatusError = {
-                        message: `⚠️ ${msg}`,
-                        skipGroupKey: row.info.groupKey,
-                        skipLabel: row.info.displayPath
-                      };
-                    }
-                    await refreshSourceAccessChecklist();
-                  } finally {
-                    delete locateBtn.dataset.picking;
-                    locateBtn.disabled = false;
-                  }
-                };
+                locateBtn.textContent = `📁 Connect "${row.info.pickName}"...`;
+                locateBtn.title = shownPath ? `Copies "${shownPath}" to clipboard and opens Windows folder chooser` : '';
+                attachConnectHandler(locateBtn);
                 actEl.appendChild(locateBtn);
+
+                if (permMode !== 'readwrite' && row.source === 'local' && /^(downloads|desktop|documents|onedrive(\s*-.*)?)$/i.test(row.info.pickName)) {
+                  const classicRowBtn = document.createElement('button');
+                  classicRowBtn.type = 'button';
+                  classicRowBtn.className = 'btn';
+                  classicRowBtn.style.cssText = 'padding:3px 8px;font-size:11px;';
+                  classicRowBtn.textContent = '📂 Classic';
+                  classicRowBtn.title = `Use Classic Folder Reader if Chrome restricts "${row.info.pickName}"`;
+                  classicRowBtn.onclick = () => connectViaClassicFolderInput(row, shownPath);
+                  actEl.appendChild(classicRowBtn);
+                }
               }
 
               if (row.canSplit) {
                 const splitBtn = document.createElement('button');
                 splitBtn.type = 'button';
                 splitBtn.className = 'btn';
-                splitBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+                splitBtn.style.cssText = 'padding:3px 8px;font-size:11px;';
                 splitBtn.textContent = '📂 Split';
-                splitBtn.title = `Break "${row.info.displayPath}" into its individual subfolders`;
+                splitBtn.title = `Break "${shownPath}" into its individual subfolders`;
                 splitBtn.onclick = async () => {
                   expandedLocalRoots.add(row.info.handleKey);
                   accessStatusError = null;
@@ -28108,7 +28334,7 @@
               const skipBtn = document.createElement('button');
               skipBtn.type = 'button';
               skipBtn.className = 'btn';
-              skipBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              skipBtn.style.cssText = 'padding:3px 8px;font-size:11px;color:#64748b;';
               skipBtn.textContent = 'Skip';
               skipBtn.onclick = async () => {
                 explicitlyIncludedFolders.delete(row.info.groupKey);
@@ -28261,6 +28487,12 @@
         if (gdFolderInp) gdFolderInp.onchange = onPlanOptionChanged;
         if (skipAlreadyGdChk) skipAlreadyGdChk.onchange = () => saveConsolidatePrefs();
         refreshPlanAndAccess();
+        Promise.all([
+          typeof restoreLocalRootHandleFromDb === 'function' ? restoreLocalRootHandleFromDb() : Promise.resolve(),
+          typeof restoreNasRootHandleFromDb === 'function' ? restoreNasRootHandleFromDb() : Promise.resolve()
+        ]).then(() => {
+          if (!running && overlay.isConnected) refreshPlanAndAccess();
+        }).catch(() => {});
 
         const setDestNasErr = (msg) => {
           if (!destNasErr) return;
@@ -28878,9 +29110,9 @@
               if (progErrors) { progErrors.hidden = true; progErrors.innerHTML = ''; }
               if (progAlert) {
                 progAlert.hidden = false;
-                progAlert.innerHTML = `<div><strong>🔑 Folder access needed before starting:</strong> Click the blue <strong>Allow</strong> / <strong>Locate</strong> button (or <strong>Skip</strong>) in <strong>Source Folder Access</strong> above for: <strong>${esc(missingFolders.join(', '))}</strong>. Then click <strong>Start Resumable Transfer</strong>.</div>`;
+                progAlert.innerHTML = `<div><strong>🔑 Connect remaining source folder${missingFolders.length === 1 ? '' : 's'} above:</strong> Click <strong>🔓 Reconnect</strong> or <strong>📁 Connect</strong> (which copies the exact path to your clipboard so you can <code>Ctrl+V</code> + <code>Enter</code> in Windows Explorer — or use <strong>📂 Load PC Folder(s) via Classic Reader</strong>) for: <strong>${esc(missingFolders.join(', '))}</strong>.</div>`;
               }
-              notify(`Grant or skip folder access above first (${missingFolders.join(', ')}).`);
+              notify(`Connect remaining folder access above first (${missingFolders.join(', ')}).`);
               return;
             }
             if (needsGdToken) {
