@@ -26978,6 +26978,29 @@
         };
       }
 
+      const _fhpLocalBridge = (() => {
+        const TOKEN_KEY = 'fhp_local_bridge_token_v1';
+        let token = '';
+        try { token = sessionStorage.getItem(TOKEN_KEY) || ''; } catch (_) {}
+        if (!token) {
+          const bytes = new Uint8Array(16);
+          if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+            crypto.getRandomValues(bytes);
+          } else {
+            for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+          }
+          token = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+          try { sessionStorage.setItem(TOKEN_KEY, token); } catch (_) {}
+        }
+        return {
+          url: 'http://127.0.0.1:47821',
+          token,
+          connected: false,
+          roots: [],
+          verifiedDirs: new Map()
+        };
+      })();
+
       function openConsolidatePhotosModal() {
         const srcList = [
           { key: 'gdrive', label: '☁️ Google Drive', count: Array.isArray(photoLibraryIndex.gdrive) ? photoLibraryIndex.gdrive.length : 0 },
@@ -27156,6 +27179,16 @@
         let classicScanRunning = false;
         let classicScanAbort = false;
         let classicFocusCleanup = null;
+        let bridgePollTimer = null;
+        let bridgePollUntil = 0;
+        let bridgeHintMsg = '';
+
+        const stopBridgeAutoPoll = () => {
+          if (bridgePollTimer) {
+            clearInterval(bridgePollTimer);
+            bridgePollTimer = null;
+          }
+        };
 
         const closeModal = () => {
           if (running) {
@@ -27164,6 +27197,7 @@
             if (activeStopCtrl) { try { activeStopCtrl.abort(); } catch (_) {} }
           }
           classicScanAbort = true;
+          stopBridgeAutoPoll();
           if (typeof classicFocusCleanup === 'function') {
             classicFocusCleanup();
             classicFocusCleanup = null;
@@ -27428,6 +27462,290 @@
             return `C:\\Users\\${dp.join('\\')}`;
           }
           return dp.join('\\');
+        };
+
+        const getRealWindowsFilePath = (source, rec, winProfileRoots) => {
+          if (!rec) return '';
+          const raw = String(rec.webkitRelativePath || (rec.path ? `${rec.path}/${rec.name || ''}` : (rec.name || ''))).replace(/\\/g, '/');
+          const parts = raw.split('/').filter(Boolean);
+          if (parts.length === 0) return '';
+          if (source === 'nas') {
+            const host = String(photoLibraryIndex.nasLabel || 'NAS').trim().replace(/^[\\/]+|[\\/]+$/g, '') || 'NAS';
+            return isWindowsPlatform ? `\\\\${host}\\${parts.join('\\')}` : `//${host}/${parts.join('/')}`;
+          }
+          if (!isWindowsPlatform) return parts.join('/');
+          if (/^[a-z]:?$/i.test(parts[0])) {
+            const drv = parts[0].replace(/:$/, '').toUpperCase();
+            return parts.length > 1 ? `${drv}:\\${parts.slice(1).join('\\')}` : `${drv}:\\`;
+          }
+          if (parts[0].toLowerCase() === 'users') {
+            return `C:\\Users\\${parts.slice(1).join('\\')}`;
+          }
+          if (winProfileRoots && winProfileRoots.has(parts[0].toLowerCase())) {
+            return `C:\\Users\\${parts.join('\\')}`;
+          }
+          return parts.join('\\');
+        };
+
+        const isChromeRestrictedWinPath = (source, info, shownPath) => {
+          if (!isWindowsPlatform || source !== 'local') return false;
+          const restrictedSegRe = /^(onedrive(\s*-.*)?|downloads|desktop|documents|pictures|videos|music)$/i;
+          if (info && Array.isArray(info.dispParts) && info.dispParts.some((seg) => restrictedSegRe.test(String(seg || '').trim()))) {
+            return true;
+          }
+          return /\\(onedrive(\s*-[^\\]*)?|downloads|desktop|documents|pictures|videos|music)(\\|$)/i.test(String(shownPath || ''));
+        };
+
+        const isFolderReadyViaBridge = (source, realPath) => Boolean(
+          _fhpLocalBridge.connected
+          && source === 'local'
+          && realPath
+          && _fhpLocalBridge.verifiedDirs.get(String(realPath).toLowerCase()) === true
+        );
+
+        const getBridgeOriginSafe = () => {
+          try {
+            if (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') {
+              return window.location.origin;
+            }
+          } catch (_) {}
+          return 'https://jviola60.github.io';
+        };
+
+        const formatBridgeRootsPsArray = (allowedRoots) => {
+          const unique = [];
+          const seen = new Set();
+          const list = Array.isArray(allowedRoots) ? allowedRoots : [];
+          for (let i = 0; i < list.length; i++) {
+            const p = String(list[i] || '').trim();
+            if (!p) continue;
+            const k = p.toLowerCase();
+            if (seen.has(k)) continue;
+            seen.add(k);
+            unique.push(p);
+          }
+          if (unique.length === 0) return '@($env:USERPROFILE)';
+          return `@(${unique.map((p) => `'${p.replace(/'/g, "''")}'`).join(',')})`;
+        };
+
+        const buildLocalBridgeScript = (allowedRoots) => {
+          const rootsExpr = formatBridgeRootsPsArray(allowedRoots);
+          const tokLit = String(_fhpLocalBridge.token || '').replace(/'/g, "''");
+          const originLit = getBridgeOriginSafe().replace(/'/g, "''");
+          return [
+            '# Family History Photos - Read-Only Windows Local Photo Bridge',
+            '# Serves ONLY image files from your selected photo folders over localhost (127.0.0.1:47821) using a per-session token.',
+            '$ErrorActionPreference = "SilentlyContinue"',
+            `$tok = '${tokLit}'`,
+            `$allowOrigin = '${originLit}'`,
+            `$rootsRaw = ${rootsExpr}`,
+            '$roots = @($rootsRaw | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { ([IO.Path]::GetFullPath($_)).TrimEnd("\\") + "\\" } | Select-Object -Unique)',
+            'if ($roots.Count -eq 0) { $roots = @(([IO.Path]::GetFullPath($env:USERPROFILE)).TrimEnd("\\") + "\\") }',
+            '$imgRe = "\\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$"',
+            '$mimeMap = @{ ".jpg"="image/jpeg"; ".jpeg"="image/jpeg"; ".png"="image/png"; ".webp"="image/webp"; ".gif"="image/gif"; ".bmp"="image/bmp"; ".avif"="image/avif"; ".heic"="image/heic"; ".heif"="image/heif"; ".tif"="image/tiff"; ".tiff"="image/tiff" }',
+            '$h = New-Object System.Net.HttpListener',
+            '$h.Prefixes.Add("http://127.0.0.1:47821/")',
+            'try {',
+            '  $h.Start()',
+            '} catch {',
+            '  Write-Host ("Could not start bridge on 127.0.0.1:47821: " + $_.Exception.Message) -ForegroundColor Red',
+            '  Write-Host "If another bridge PowerShell window is already open, close it first or return to your browser and click Check Connection." -ForegroundColor Yellow',
+            '  Read-Host "Press Enter to close"',
+            '  return',
+            '}',
+            'Write-Host "=== Family History Photos - Local Photo Bridge (Read-Only) ===" -ForegroundColor Cyan',
+            'Write-Host "Listening on http://127.0.0.1:47821 (keep this window open during transfer; press Ctrl+C to stop)" -ForegroundColor Green',
+            'Write-Host ("Allowed folders (" + $roots.Count + "): " + ($roots -join "; ")) -ForegroundColor Gray',
+            '$served = 0',
+            'try {',
+            '  while ($h.IsListening) {',
+            '    $ctx = $h.GetContext()',
+            '    $req = $ctx.Request',
+            '    $res = $ctx.Response',
+            '    try {',
+            '      $orig = $req.Headers["Origin"]',
+            '      if ($orig -and ($orig -eq $allowOrigin -or $orig -match "^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$")) {',
+            '        $res.Headers["Access-Control-Allow-Origin"] = $orig',
+            '      } elseif (-not $orig -and $allowOrigin) {',
+            '        $res.Headers["Access-Control-Allow-Origin"] = $allowOrigin',
+            '      }',
+            '      $res.Headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"',
+            '      $res.Headers["Access-Control-Allow-Headers"] = "X-FHP-Token, Content-Type"',
+            '      $res.Headers["Access-Control-Allow-Private-Network"] = "true"',
+            '      $res.Headers["Access-Control-Expose-Headers"] = "X-File-LastModified, Content-Length"',
+            '      $res.Headers["Access-Control-Max-Age"] = "86400"',
+            '      $res.Headers["Cache-Control"] = "no-store"',
+            '      if ($req.HttpMethod -eq "OPTIONS") { $res.StatusCode = 204; continue }',
+            '      $qMap = @{}',
+            '      $rawQ = $req.Url.Query.TrimStart("?")',
+            '      if ($rawQ) {',
+            '        foreach ($kv in ($rawQ -split "&")) {',
+            '          if (-not $kv) { continue }',
+            '          $eq = $kv.IndexOf("=")',
+            '          if ($eq -gt 0) {',
+            '            $k = [Uri]::UnescapeDataString($kv.Substring(0, $eq))',
+            '            $v = [Uri]::UnescapeDataString($kv.Substring($eq + 1))',
+            '            $qMap[$k] = $v',
+            '          }',
+            '        }',
+            '      }',
+            '      $reqTok = $req.Headers["X-FHP-Token"]',
+            '      if (-not $reqTok) { $reqTok = $qMap["token"] }',
+            '      if ($reqTok -ne $tok) {',
+            '        $res.StatusCode = 403',
+            '        $b = [Text.Encoding]::UTF8.GetBytes("{""ok"":false,""error"":""Forbidden""}")',
+            '        $res.ContentType = "application/json"',
+            '        $res.OutputStream.Write($b, 0, $b.Length)',
+            '        continue',
+            '      }',
+            '      $ep = $req.Url.AbsolutePath',
+            '      if ($ep -eq "/ping") {',
+            '        $json = @{ ok = $true; version = 1; roots = @($roots) } | ConvertTo-Json -Compress',
+            '        $b = [Text.Encoding]::UTF8.GetBytes($json)',
+            '        $res.StatusCode = 200',
+            '        $res.ContentType = "application/json"',
+            '        $res.OutputStream.Write($b, 0, $b.Length)',
+            '      } elseif ($ep -eq "/check-dirs" -and $req.HttpMethod -eq "POST") {',
+            '        $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)',
+            '        $bodyText = $sr.ReadToEnd()',
+            '        $sr.Close()',
+            '        $parsed = $bodyText | ConvertFrom-Json',
+            '        $outMap = @{}',
+            '        foreach ($dp in @($parsed.paths)) {',
+            '          $pStr = [string]$dp',
+            '          $okDir = $false',
+            '          if ($pStr) {',
+            '            try {',
+            '              $fullDir = ([IO.Path]::GetFullPath($pStr)).TrimEnd("\\") + "\\"',
+            '              $inRoots = $false',
+            '              foreach ($r in $roots) {',
+            '                if ($fullDir.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $inRoots = $true; break }',
+            '              }',
+            '              if ($inRoots -and [IO.Directory]::Exists($fullDir)) { $okDir = $true }',
+            '            } catch {}',
+            '          }',
+            '          $outMap[$pStr] = $okDir',
+            '        }',
+            '        $json = @{ ok = $true; results = $outMap } | ConvertTo-Json -Depth 4 -Compress',
+            '        $b = [Text.Encoding]::UTF8.GetBytes($json)',
+            '        $res.StatusCode = 200',
+            '        $res.ContentType = "application/json"',
+            '        $res.OutputStream.Write($b, 0, $b.Length)',
+            '      } elseif ($ep -eq "/file" -and $req.HttpMethod -eq "GET") {',
+            '        $p = $qMap["path"]',
+            '        if (-not $p) { $res.StatusCode = 400; continue }',
+            '        $full = [IO.Path]::GetFullPath($p)',
+            '        $inRoots = $false',
+            '        foreach ($r in $roots) {',
+            '          if ($full.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $inRoots = $true; break }',
+            '        }',
+            '        if (-not $inRoots -or $full -inotmatch $imgRe) { $res.StatusCode = 403; continue }',
+            '        if (-not [IO.File]::Exists($full)) { $res.StatusCode = 404; continue }',
+            '        $fi = [IO.FileInfo]::new($full)',
+            '        $ext = $fi.Extension.ToLowerInvariant()',
+            '        $res.ContentType = if ($mimeMap.ContainsKey($ext)) { $mimeMap[$ext] } else { "application/octet-stream" }',
+            '        $res.ContentLength64 = $fi.Length',
+            '        $res.Headers["X-File-LastModified"] = [string]([DateTimeOffset]$fi.LastWriteTimeUtc).ToUnixTimeMilliseconds()',
+            '        $res.StatusCode = 200',
+            '        $fs = [IO.File]::OpenRead($full)',
+            '        try { $fs.CopyTo($res.OutputStream) } finally { $fs.Dispose() }',
+            '        $served++',
+            '        if ($served -eq 1 -or ($served % 25) -eq 0) { Write-Host ("Served " + $served + " photos (latest: " + $fi.Name + ")") }',
+            '      } else {',
+            '        $res.StatusCode = 404',
+            '      }',
+            '    } catch {',
+            '      try { $res.StatusCode = 500 } catch {}',
+            '    } finally {',
+            '      try { $res.OutputStream.Close() } catch {}',
+            '      try { $res.Close() } catch {}',
+            '    }',
+            '  }',
+            '} finally {',
+            '  try { $h.Stop() } catch {}',
+            '  try { $h.Close() } catch {}',
+            '}'
+          ].join('\r\n');
+        };
+
+        const buildLocalBridgeOneLiner = (allowedRoots) => {
+          const rootsExpr = formatBridgeRootsPsArray(allowedRoots);
+          const tokLit = String(_fhpLocalBridge.token || '').replace(/'/g, "''");
+          const originLit = getBridgeOriginSafe().replace(/'/g, "''");
+          return `$ErrorActionPreference='SilentlyContinue';$tok='${tokLit}';$ao='${originLit}';$rr=${rootsExpr};$roots=@($rr|Where-Object{$_ -and (Test-Path -LiteralPath $_)}|ForEach-Object{([IO.Path]::GetFullPath($_)).TrimEnd('\\')+'\\'}|Select-Object -Unique);if($roots.Count -eq 0){$roots=@(([IO.Path]::GetFullPath($env:USERPROFILE)).TrimEnd('\\')+'\\')};$img='\\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tif?f)$';$mm=@{'.jpg'='image/jpeg';'.jpeg'='image/jpeg';'.png'='image/png';'.webp'='image/webp';'.gif'='image/gif';'.bmp'='image/bmp';'.avif'='image/avif';'.heic'='image/heic';'.heif'='image/heif';'.tif'='image/tiff';'.tiff'='image/tiff'};$h=New-Object Net.HttpListener;$h.Prefixes.Add('http://127.0.0.1:47821/');try{$h.Start()}catch{Write-Host ('Port 47821 busy: '+$_.Exception.Message) -ForegroundColor Yellow;return};Write-Host 'Family History Photos Local Bridge READY on http://127.0.0.1:47821 (keep open during transfer)' -ForegroundColor Green;$n=0;try{while($h.IsListening){$ctx=$h.GetContext();$req=$ctx.Request;$res=$ctx.Response;try{$o=$req.Headers['Origin'];if($o -and ($o -eq $ao -or $o -match '^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$')){$res.Headers['Access-Control-Allow-Origin']=$o}elseif(-not $o -and $ao){$res.Headers['Access-Control-Allow-Origin']=$ao};$res.Headers['Access-Control-Allow-Methods']='GET, POST, OPTIONS';$res.Headers['Access-Control-Allow-Headers']='X-FHP-Token, Content-Type';$res.Headers['Access-Control-Allow-Private-Network']='true';$res.Headers['Access-Control-Expose-Headers']='X-File-LastModified, Content-Length';$res.Headers['Access-Control-Max-Age']='86400';$res.Headers['Cache-Control']='no-store';if($req.HttpMethod -eq 'OPTIONS'){$res.StatusCode=204;continue};$qm=@{};$rq=$req.Url.Query.TrimStart('?');if($rq){foreach($kv in ($rq -split '&')){if(!$kv){continue};$eq=$kv.IndexOf('=');if($eq -gt 0){$qm[[Uri]::UnescapeDataString($kv.Substring(0,$eq))]=[Uri]::UnescapeDataString($kv.Substring($eq+1))}}};$rt=$req.Headers['X-FHP-Token'];if(!$rt){$rt=$qm['token']};if($rt -ne $tok){$res.StatusCode=403;continue};$ep=$req.Url.AbsolutePath;if($ep -eq '/ping'){$b=[Text.Encoding]::UTF8.GetBytes((@{ok=$true;version=1;roots=@($roots)}|ConvertTo-Json -Compress));$res.StatusCode=200;$res.ContentType='application/json';$res.OutputStream.Write($b,0,$b.Length)}elseif($ep -eq '/check-dirs' -and $req.HttpMethod -eq 'POST'){$sr=New-Object IO.StreamReader($req.InputStream,[Text.Encoding]::UTF8);$bt=$sr.ReadToEnd();$sr.Close();$pd=$bt|ConvertFrom-Json;$om=@{};foreach($dp in @($pd.paths)){$ps=[string]$dp;$ok=$false;if($ps){try{$fd=([IO.Path]::GetFullPath($ps)).TrimEnd('\\')+'\\';foreach($r in $roots){if($fd.StartsWith($r,[StringComparison]::OrdinalIgnoreCase)){if([IO.Directory]::Exists($fd)){$ok=$true};break}}}catch{}};$om[$ps]=$ok};$b=[Text.Encoding]::UTF8.GetBytes((@{ok=$true;results=$om}|ConvertTo-Json -Depth 4 -Compress));$res.StatusCode=200;$res.ContentType='application/json';$res.OutputStream.Write($b,0,$b.Length)}elseif($ep -eq '/file' -and $req.HttpMethod -eq 'GET'){$p=$qm['path'];if(!$p){$res.StatusCode=400;continue};$full=[IO.Path]::GetFullPath($p);$inR=$false;foreach($r in $roots){if($full.StartsWith($r,[StringComparison]::OrdinalIgnoreCase)){$inR=$true;break}};if(!$inR -or $full -inotmatch $img){$res.StatusCode=403;continue};if(![IO.File]::Exists($full)){$res.StatusCode=404;continue};$fi=[IO.FileInfo]::new($full);$ext=$fi.Extension.ToLowerInvariant();$res.ContentType=if($mm.ContainsKey($ext)){$mm[$ext]}else{'application/octet-stream'};$res.ContentLength64=$fi.Length;$res.Headers['X-File-LastModified']=[string]([DateTimeOffset]$fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();$res.StatusCode=200;$fs=[IO.File]::OpenRead($full);try{$fs.CopyTo($res.OutputStream)}finally{$fs.Dispose()};$n++;if($n -eq 1 -or ($n%25)-eq 0){Write-Host ('Served '+$n+' photos (latest: '+$fi.Name+')')}}else{$res.StatusCode=404}}catch{try{$res.StatusCode=500}catch{}}finally{try{$res.OutputStream.Close()}catch{}try{$res.Close()}catch{}}}}finally{try{$h.Stop()}catch{}try{$h.Close()}catch{}}`;
+        };
+
+        const checkLocalBridgeConnection = async (pathsToVerify = []) => {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 2500) : null;
+          try {
+            const pingResp = await fetch(
+              `${_fhpLocalBridge.url}/ping?token=${encodeURIComponent(_fhpLocalBridge.token)}`,
+              ctrl ? { signal: ctrl.signal } : undefined
+            );
+            if (!pingResp.ok) {
+              _fhpLocalBridge.connected = false;
+              return { ok: false, status: pingResp.status, error: `Bridge returned HTTP ${pingResp.status} (if you opened a new browser tab, re-copy and run the updated PowerShell command for this session's token)` };
+            }
+            const pingData = await pingResp.json();
+            if (!pingData || !pingData.ok) {
+              _fhpLocalBridge.connected = false;
+              return { ok: false, error: 'Unexpected bridge ping response' };
+            }
+            _fhpLocalBridge.connected = true;
+            _fhpLocalBridge.roots = Array.isArray(pingData.roots) ? pingData.roots : [];
+            const cleanPaths = (Array.isArray(pathsToVerify) ? pathsToVerify : []).filter(Boolean);
+            if (cleanPaths.length > 0) {
+              const chkResp = await fetch(
+                `${_fhpLocalBridge.url}/check-dirs?token=${encodeURIComponent(_fhpLocalBridge.token)}`,
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ paths: cleanPaths }),
+                  ...(ctrl ? { signal: ctrl.signal } : {})
+                }
+              );
+              if (chkResp.ok) {
+                const chkData = await chkResp.json();
+                if (chkData && chkData.results && typeof chkData.results === 'object') {
+                  for (const [k, v] of Object.entries(chkData.results)) {
+                    _fhpLocalBridge.verifiedDirs.set(String(k).toLowerCase(), Boolean(v));
+                  }
+                }
+              }
+            }
+            return { ok: true, roots: _fhpLocalBridge.roots };
+          } catch (err) {
+            _fhpLocalBridge.connected = false;
+            return { ok: false, error: (err && err.message) || String(err || 'Could not reach bridge') };
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        };
+
+        const startBridgeAutoPoll = (getPathsFn) => {
+          stopBridgeAutoPoll();
+          bridgePollUntil = Date.now() + 300000;
+          const pollOnce = async () => {
+            if (!overlay.isConnected || Date.now() > bridgePollUntil) {
+              stopBridgeAutoPoll();
+              return;
+            }
+            const paths = typeof getPathsFn === 'function' ? getPathsFn() : [];
+            const res = await checkLocalBridgeConnection(paths);
+            if (res && res.ok) {
+              stopBridgeAutoPoll();
+              bridgeHintMsg = '';
+              accessStatusError = {
+                tone: 'success',
+                message: '✓ Windows Local Photo Bridge connected! Your Windows folders are ready — click Resume / Start Transfer below.'
+              };
+              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+              await refreshSourceAccessChecklist();
+            }
+          };
+          bridgePollTimer = setInterval(pollOnce, 2000);
+          pollOnce();
         };
 
         let classicConnectInput = null;
@@ -27991,6 +28309,7 @@
             let candidate = null;
             let state = 'needs_pick';
             let viaClassicFiles = false;
+            let viaBridge = false;
             if (isSkipped) {
               state = 'skipped';
             } else if (grp.remainingCount === 0 && grp.count > 0) {
@@ -27998,6 +28317,9 @@
             } else if (grp.needsHandleCount === 0 && grp.remainingCount > 0) {
               state = 'ready';
               viaClassicFiles = true;
+            } else if (permMode !== 'readwrite' && isFolderReadyViaBridge(grp.source, grp.realPath)) {
+              state = 'ready';
+              viaBridge = true;
             } else {
               candidate = getCandidateHandleForGroup(grp.source, grp.info);
               if (candidate) {
@@ -28052,7 +28374,7 @@
               ? (childSubsByHandleKey.get(grp.info.handleKey)?.size || 0)
               : 0;
             const isAppSystem = grp.source === 'local' && isAppOrSystemFolder(grp.info);
-            rows.push({ ...grp, candidate, state, viaClassicFiles, canSplit: subCount >= 1, isAppSystem });
+            rows.push({ ...grp, candidate, state, viaClassicFiles, viaBridge, canSplit: subCount >= 1, isAppSystem });
           }
 
           if (mySeq !== accessRefreshSeq) return;
@@ -28102,6 +28424,51 @@
               : ''
           ].filter(Boolean).join('');
 
+          const bridgeAllowedRoots = [];
+          const seenBridgeRoots = new Set();
+          for (const r of rows) {
+            if (r.source === 'local' && r.state !== 'skipped' && r.state !== 'done_ckpt' && r.realPath) {
+              const rk = r.realPath.toLowerCase();
+              if (!seenBridgeRoots.has(rk)) {
+                seenBridgeRoots.add(rk);
+                bridgeAllowedRoots.push(r.realPath);
+              }
+            }
+          }
+
+          let bridgeCardHtml = '';
+          if (isWindowsPlatform && permMode !== 'readwrite' && (unreadyLocalRows.length > 0 || _fhpLocalBridge.connected)) {
+            if (_fhpLocalBridge.connected) {
+              const bridgeReadyCount = activeRows.filter((r) => r.viaBridge).length;
+              bridgeCardHtml = `
+                <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:8px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div style="font-size:12px;color:#14532d;line-height:1.4;">
+                    <strong>✓ Windows Local Photo Bridge Connected</strong> (<code>127.0.0.1:47821</code>) — ${bridgeReadyCount > 0 ? `${bridgeReadyCount} PC folder${bridgeReadyCount === 1 ? '' : 's'} unlocked directly from disk.` : 'Listening and ready.'} Keep the PowerShell window open while copying.
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="btn sm" id="btn-con-bridge-check" style="padding:3px 9px;font-size:11px;">🔄 Re-check Folders</button>
+                    <button type="button" class="btn sm" id="btn-con-bridge-disconnect" style="padding:3px 9px;font-size:11px;">Disconnect</button>
+                  </div>
+                </div>
+              `;
+            } else {
+              bridgeCardHtml = `
+                <div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;padding:9px 11px;display:flex;flex-direction:column;gap:7px;">
+                  <div style="font-size:12px;color:#1e3a8a;line-height:1.45;">
+                    <strong>⚡ Fastest for Windows: Connect ALL PC Folders at Once (No Chrome Blocks)</strong><br>
+                    Chrome blocks its folder picker on <code>OneDrive</code> (including <code>Documents2</code> &amp; <code>Genealogy</code>), <code>Downloads</code>, <code>Desktop</code>, and <code>Documents</code> (<em>"contains system files"</em>). Run this read-only local bridge in PowerShell to unlock all <strong>${unreadyLocalRows.length}</strong> remaining PC folder${unreadyLocalRows.length === 1 ? '' : 's'} in 1 step (for both Google Drive &amp; NAS):
+                  </div>
+                  <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
+                    <button type="button" class="btn sm primary" id="btn-con-bridge-copy" style="padding:4px 10px;font-size:11.5px;">📋 Copy PowerShell Bridge Command</button>
+                    <button type="button" class="btn sm" id="btn-con-bridge-dl" style="padding:4px 10px;font-size:11.5px;">⬇️ Download fhp-photo-bridge.ps1</button>
+                    <button type="button" class="btn sm" id="btn-con-bridge-check" style="padding:4px 10px;font-size:11.5px;">🔌 Check Connection</button>
+                  </div>
+                  ${bridgeHintMsg ? `<div style="font-size:11.5px;color:#1e40af;background:#dbeafe;border:1px solid #93c5fd;border-radius:6px;padding:6px 8px;line-height:1.45;">${esc(bridgeHintMsg)}</div>` : ''}
+                </div>
+              `;
+            }
+          }
+
           const autoSkipNoteHtml = skippedAppRows.length > 0
             ? `<div style="font-size:11.5px;color:#166534;background:#dcfce7;border:1px solid #bbf7d0;border-radius:6px;padding:5px 8px;">🧹 Auto-excluded <strong>${skippedAppRows.length}</strong> program/system folder${skippedAppRows.length === 1 ? '' : 's'} (<strong>${skippedAppPhotos.toLocaleString()}</strong> app files like <code>.antigravity</code> / <code>Android</code> / <code>AppData</code> / <code>CrossDevice</code>). Click <strong>↩ Include</strong> on any row below if you want it included.</div>`
             : '';
@@ -28129,12 +28496,80 @@
             </div>
             <div style="font-size:11.5px;color:#475569;line-height:1.45;">
               <strong>Why Connect buttons appear:</strong> Chrome's privacy sandbox requires permission to read PC folders indexed via Turbo Scan or a previous session, and Chrome blocks selecting <code>C:\\</code> or <code>C:\\Users\\...</code> all at once.<br>
-              <strong>What to click:</strong> Click <strong>📁 Connect</strong> on each row (instant, doesn't pre-scan files, copies the exact path for <code>Ctrl+V</code> + <code>Enter</code>, and stays saved for 1-click reconnect). Use <strong>📂 Classic</strong> only for a single photo subfolder if Chrome blocks <code>Connect</code> — <strong>never pick <code>C:\\</code> or <code>C:\\Users\\...</code></strong> in Classic Reader (Chrome's "Upload" prompt is local-only; nothing is uploaded to the internet).
+              <strong>What to click:</strong> Use <strong>⚡ Windows Local Photo Bridge</strong> above to connect all PC folders in 1 step (no Chrome blocks), OR use per-row <strong>📁 Connect</strong> / <strong>📂 Classic</strong> for individual subfolders. (Chrome's "Upload" prompt in Classic Reader is local-only; nothing is uploaded to the internet.)
             </div>
+            ${bridgeCardHtml}
             ${autoSkipNoteHtml}
             ${statusAlertHtml}
             <div id="con-access-list" style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:2px;"></div>
           `;
+
+          const bridgeCopyBtn = accessBoxEl.querySelector('#btn-con-bridge-copy');
+          if (bridgeCopyBtn) {
+            bridgeCopyBtn.onclick = async () => {
+              const cmd = buildLocalBridgeOneLiner(bridgeAllowedRoots);
+              try {
+                await navigator.clipboard.writeText(cmd);
+                bridgeHintMsg = '✓ Copied PowerShell Bridge command! Press Win+X → Terminal / PowerShell, paste (Ctrl+V) and press Enter. Waiting for bridge connection...';
+              } catch (_) {
+                window.prompt('Copy this PowerShell command and paste it into PowerShell:', cmd);
+                bridgeHintMsg = 'Paste the PowerShell command into Terminal / PowerShell and press Enter. Waiting for bridge connection...';
+              }
+              await refreshSourceAccessChecklist();
+              startBridgeAutoPoll(() => bridgeAllowedRoots);
+            };
+          }
+
+          const bridgeDlBtn = accessBoxEl.querySelector('#btn-con-bridge-dl');
+          if (bridgeDlBtn) {
+            bridgeDlBtn.onclick = async () => {
+              const scriptText = buildLocalBridgeScript(bridgeAllowedRoots);
+              const blob = new Blob([scriptText], { type: 'text/plain;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'fhp-photo-bridge.ps1';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(() => URL.revokeObjectURL(url), 4000);
+              bridgeHintMsg = '⬇️ Downloaded fhp-photo-bridge.ps1! Right-click it → Run with PowerShell, and leave that window open. Waiting for bridge connection...';
+              await refreshSourceAccessChecklist();
+              startBridgeAutoPoll(() => bridgeAllowedRoots);
+            };
+          }
+
+          const bridgeCheckBtn = accessBoxEl.querySelector('#btn-con-bridge-check');
+          if (bridgeCheckBtn) {
+            bridgeCheckBtn.onclick = async () => {
+              bridgeCheckBtn.disabled = true;
+              bridgeCheckBtn.textContent = 'Checking...';
+              const res = await checkLocalBridgeConnection(bridgeAllowedRoots);
+              if (res && res.ok) {
+                stopBridgeAutoPoll();
+                bridgeHintMsg = '';
+                accessStatusError = {
+                  tone: 'success',
+                  message: '✓ Windows Local Photo Bridge connected! Your Windows folders are ready.'
+                };
+                if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+              } else {
+                bridgeHintMsg = `Bridge not reached yet (${(res && res.error) || 'not running'}). Run the PowerShell command first, and if Chrome asks "Allow this site to access devices on your local network", click Allow.`;
+              }
+              await refreshSourceAccessChecklist();
+            };
+          }
+
+          const bridgeDisconnectBtn = accessBoxEl.querySelector('#btn-con-bridge-disconnect');
+          if (bridgeDisconnectBtn) {
+            bridgeDisconnectBtn.onclick = async () => {
+              stopBridgeAutoPoll();
+              _fhpLocalBridge.connected = false;
+              _fhpLocalBridge.verifiedDirs.clear();
+              bridgeHintMsg = '';
+              await refreshSourceAccessChecklist();
+            };
+          }
 
           const statusClassicBtn = accessBoxEl.querySelector('#btn-con-status-classic');
           if (statusClassicBtn && accessStatusError && accessStatusError.classicRow) {
@@ -28362,7 +28797,17 @@
                   if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
                   await refreshSourceAccessChecklist();
                 } catch (err) {
-                  if (err && err.name === 'AbortError') return;
+                  if (err && err.name === 'AbortError') {
+                    if (row.source === 'local' && permMode !== 'readwrite') {
+                      accessStatusError = {
+                        tone: 'info',
+                        message: `Folder picker closed — if Chrome showed "Can't open this folder because it contains system files", use ⚡ Windows Local Photo Bridge above to connect ALL PC folders at once, or click "📂 Load \\"${row.info.pickName}\\" via Classic Reader" here.`,
+                        classicRow: row
+                      };
+                      await refreshSourceAccessChecklist();
+                    }
+                    return;
+                  }
                   const msg = (err && err.message) ? err.message : String(err || 'Could not open folder');
                   if (err && err.name === 'InvalidStateError') {
                     accessStatusError = { tone: 'error', message: '⚠️ A folder picker dialog is already active. Please close any hidden File Explorer dialog (or reload this tab) and try again.' };
@@ -28429,7 +28874,9 @@
             } else if (row.state === 'ready') {
               const badge = document.createElement('span');
               badge.style.cssText = 'font-size:11.5px;font-weight:700;color:#15803d;';
-              badge.textContent = row.viaClassicFiles ? '✓ Ready (loaded)' : '✓ Connected';
+              badge.textContent = row.viaBridge
+                ? '✓ Connected (Windows Bridge)'
+                : (row.viaClassicFiles ? '✓ Ready (loaded)' : '✓ Connected');
               const skipBtn = document.createElement('button');
               skipBtn.type = 'button';
               skipBtn.className = 'btn';
@@ -28496,24 +28943,45 @@
                 attachConnectHandler(changeBtn);
                 actEl.append(allowBtn, changeBtn);
               } else {
-                const locateBtn = document.createElement('button');
-                locateBtn.type = 'button';
-                locateBtn.className = 'btn primary';
-                locateBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
-                locateBtn.textContent = `📁 Connect "${row.info.pickName}"...`;
-                locateBtn.title = shownPath ? `Copies "${shownPath}" to clipboard and opens Windows folder chooser` : '';
-                attachConnectHandler(locateBtn);
-                actEl.appendChild(locateBtn);
+                const isRestrictedWinRow = permMode !== 'readwrite' && isChromeRestrictedWinPath(row.source, row.info, shownPath);
+                if (isRestrictedWinRow) {
+                  const classicPrimaryBtn = document.createElement('button');
+                  classicPrimaryBtn.type = 'button';
+                  classicPrimaryBtn.className = 'btn primary';
+                  classicPrimaryBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
+                  classicPrimaryBtn.textContent = `📂 Load "${row.info.pickName}" (Classic)`;
+                  classicPrimaryBtn.title = `Chrome blocks direct picker access to OneDrive/Windows folders like "${shownPath}" — Classic Reader loads this single subfolder directly`;
+                  classicPrimaryBtn.onclick = () => connectViaClassicFolderInput(row, shownPath);
+                  actEl.appendChild(classicPrimaryBtn);
 
-                if (permMode !== 'readwrite' && row.source === 'local' && /^(downloads|desktop|documents|onedrive(\s*-.*)?)$/i.test(row.info.pickName)) {
-                  const classicRowBtn = document.createElement('button');
-                  classicRowBtn.type = 'button';
-                  classicRowBtn.className = 'btn';
-                  classicRowBtn.style.cssText = 'padding:3px 8px;font-size:11px;';
-                  classicRowBtn.textContent = '📂 Classic';
-                  classicRowBtn.title = `Use Classic Folder Reader if Chrome restricts "${row.info.pickName}"`;
-                  classicRowBtn.onclick = () => connectViaClassicFolderInput(row, shownPath);
-                  actEl.appendChild(classicRowBtn);
+                  const directSecBtn = document.createElement('button');
+                  directSecBtn.type = 'button';
+                  directSecBtn.className = 'btn';
+                  directSecBtn.style.cssText = 'padding:3px 8px;font-size:11px;';
+                  directSecBtn.textContent = '📁 Direct...';
+                  directSecBtn.title = `Try Chrome's direct folder chooser for "${shownPath}"`;
+                  attachConnectHandler(directSecBtn);
+                  actEl.appendChild(directSecBtn);
+                } else {
+                  const locateBtn = document.createElement('button');
+                  locateBtn.type = 'button';
+                  locateBtn.className = 'btn primary';
+                  locateBtn.style.cssText = 'padding:4px 10px;font-size:11.5px;';
+                  locateBtn.textContent = `📁 Connect "${row.info.pickName}"...`;
+                  locateBtn.title = shownPath ? `Copies "${shownPath}" to clipboard and opens Windows folder chooser` : '';
+                  attachConnectHandler(locateBtn);
+                  actEl.appendChild(locateBtn);
+
+                  if (permMode !== 'readwrite' && row.source === 'local') {
+                    const classicRowBtn = document.createElement('button');
+                    classicRowBtn.type = 'button';
+                    classicRowBtn.className = 'btn';
+                    classicRowBtn.style.cssText = 'padding:3px 8px;font-size:11px;';
+                    classicRowBtn.textContent = '📂 Classic';
+                    classicRowBtn.title = `Load "${row.info.pickName}" via Classic Folder Reader`;
+                    classicRowBtn.onclick = () => connectViaClassicFolderInput(row, shownPath);
+                    actEl.appendChild(classicRowBtn);
+                  }
                 }
               }
 
@@ -28692,7 +29160,8 @@
         refreshPlanAndAccess();
         Promise.all([
           typeof restoreLocalRootHandleFromDb === 'function' ? restoreLocalRootHandleFromDb() : Promise.resolve(),
-          typeof restoreNasRootHandleFromDb === 'function' ? restoreNasRootHandleFromDb() : Promise.resolve()
+          typeof restoreNasRootHandleFromDb === 'function' ? restoreNasRootHandleFromDb() : Promise.resolve(),
+          _fhpLocalBridge.connected ? checkLocalBridgeConnection().catch(() => null) : Promise.resolve()
         ]).then(() => {
           if (!running && overlay.isConnected) refreshPlanAndAccess();
         }).catch(() => {});
@@ -29110,6 +29579,8 @@
           let _odRefreshInFlight = null;
           let srcLocalHandle = null;
           const srcLocalHandlesByFolder = new Map();
+          const bridgeLocalFolders = new Set();
+          const winProfileRootsForTransfer = detectWinProfileRoots();
           let srcNasHandle = null;
           const srcNasHandlesByShare = new Map();
           let gdTargetRootId = '';
@@ -29264,7 +29735,12 @@
                   if (!info.isSubfolder) srcLocalHandlesByFolder.set(info.pickName.toLowerCase(), grantedHandle);
                   if (!srcLocalHandle) srcLocalHandle = grantedHandle;
                 } else {
-                  missingFolders.push(info.displayPath);
+                  const rowRealPath = getRealExplorerPath('local', info, winProfileRootsForTransfer);
+                  if (actionMode !== 'move' && isFolderReadyViaBridge('local', rowRealPath)) {
+                    bridgeLocalFolders.add(info.handleKey);
+                  } else {
+                    missingFolders.push(info.displayPath);
+                  }
                 }
               }
             }
@@ -29728,6 +30204,66 @@
             return `${base}_${Date.now()}${ext}`;
           };
 
+          const readViaLocalBridge = async (source, rec, signal = null) => {
+            const winPath = getRealWindowsFilePath(source, rec, winProfileRootsForTransfer);
+            if (!winPath) {
+              const nfErr = new Error('Missing file path for Local Bridge');
+              nfErr.name = 'NotFoundError';
+              throw nfErr;
+            }
+            return await memReadSem.run(async () => {
+              for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                  const resp = await withTimeout(
+                    fetch(
+                      `${_fhpLocalBridge.url}/file?token=${encodeURIComponent(_fhpLocalBridge.token)}&path=${encodeURIComponent(winPath)}`,
+                      signal ? { signal } : undefined
+                    ),
+                    60000,
+                    `Reading "${(rec && rec.name) || 'source photo'}" via Windows Bridge`
+                  );
+                  if (resp.status === 404) {
+                    const nfErr = new Error(`File not found on disk: ${winPath}`);
+                    nfErr.name = 'NotFoundError';
+                    throw nfErr;
+                  }
+                  if (resp.status === 403) {
+                    const permErr = new Error(`Windows Bridge denied access to "${winPath}"`);
+                    permErr.name = 'SecurityError';
+                    throw permErr;
+                  }
+                  if (!resp.ok) {
+                    throw new Error(`Windows Bridge HTTP ${resp.status}`);
+                  }
+                  const blob = await withTimeout(
+                    resp.blob(),
+                    60000,
+                    `Downloading "${(rec && rec.name) || 'source photo'}" from Windows Bridge`
+                  );
+                  const lm = Number(resp.headers.get('X-File-LastModified')) || Number(rec && rec.lastModified) || Date.now();
+                  return new File([blob], (rec && rec.name) || 'photo.jpg', {
+                    type: blob.type || (rec && rec.type) || 'image/jpeg',
+                    lastModified: lm
+                  });
+                } catch (err) {
+                  if (err && (err.isStopped || err.name === 'NotFoundError' || err.name === 'SecurityError')) throw err;
+                  if (attempt === 0) {
+                    await new Promise((r) => setTimeout(r, 500));
+                    continue;
+                  }
+                  const msg = String((err && err.message) || err || '');
+                  if ((err && err.name === 'TypeError') || /Failed to fetch|NetworkError|ERR_CONNECTION|ECONNREFUSED/i.test(msg)) {
+                    const offErr = new Error('Windows Local Photo Bridge (127.0.0.1:47821) is unreachable');
+                    offErr.isBridgeOffline = true;
+                    throw offErr;
+                  }
+                  throw err;
+                }
+              }
+              return null;
+            });
+          };
+
           const peekDiskSourceFile = async (entry) => {
             if (entry.rec && entry.rec.fileObj) return entry.rec.fileObj;
             let rootHandle = null;
@@ -29735,6 +30271,9 @@
             if (entry.source === 'local') {
               info = getSourceFolderInfo('local', entry.rec);
               rootHandle = lookupLocalSourceHandle(info, srcLocalHandlesByFolder) || srcLocalHandle;
+              if ((!rootHandle || (info && bridgeLocalFolders.has(info.handleKey))) && _fhpLocalBridge.connected && actionMode !== 'move') {
+                return await readViaLocalBridge('local', entry.rec, activeStopCtrl ? activeStopCtrl.signal : null);
+              }
             } else if (entry.source === 'nas') {
               info = getSourceFolderInfo('nas', entry.rec);
               rootHandle = (info && srcNasHandlesByShare.get(info.handleKey)) || srcNasHandle;
@@ -29811,6 +30350,9 @@
             if (entry.source === 'local') {
               const info = getSourceFolderInfo('local', entry.rec);
               const localHandle = lookupLocalSourceHandle(info, srcLocalHandlesByFolder) || srcLocalHandle;
+              if ((!localHandle || (info && bridgeLocalFolders.has(info.handleKey))) && _fhpLocalBridge.connected && actionMode !== 'move') {
+                return await readViaLocalBridge('local', entry.rec, sig);
+              }
               return await readDiskHandleToMemoryBlob(localHandle, entry.rec, info ? info.depth + 1 : 0);
             }
             if (entry.source === 'nas') {
@@ -30477,7 +31019,12 @@
                 const isNotFound = Boolean((itemErr && itemErr.name === 'NotFoundError') || /NotFoundError|could not be found|A requested file or directory could not be found/i.test(rawErrMsg));
                 const isDiskTimeout = Boolean(itemErr && (itemErr.isTimeout || isRetryableDiskErr(itemErr)) && (useNasDest || entry.source === 'nas' || entry.source === 'local'));
 
-                if (itemErr && itemErr.needsGoogleReauth) {
+                if (itemErr && itemErr.isBridgeOffline) {
+                  retryQueue.push(entry);
+                  if (!paused) {
+                    showPauseAlert('Windows Local Photo Bridge (127.0.0.1:47821) stopped responding. Make sure your PowerShell Bridge window is open (or re-run the bridge command) and click Resume Transfer.');
+                  }
+                } else if (itemErr && itemErr.needsGoogleReauth) {
                   retryQueue.push(entry);
                   if (!paused) {
                     showPauseAlert('Google Drive login expired and silent refresh was blocked by the browser. Click below to re-sign in and automatically continue with ZERO missed files.', { reauthProvider: 'google' });
