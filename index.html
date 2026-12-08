@@ -27153,11 +27153,20 @@
         `;
         document.body.appendChild(overlay);
 
+        let classicScanRunning = false;
+        let classicScanAbort = false;
+        let classicFocusCleanup = null;
+
         const closeModal = () => {
           if (running) {
             if (!window.confirm('Stop the active photo consolidation transfer? (Already copied files are safely saved and can be resumed later.)')) return;
             stopRequested = true;
             if (activeStopCtrl) { try { activeStopCtrl.abort(); } catch (_) {} }
+          }
+          classicScanAbort = true;
+          if (typeof classicFocusCleanup === 'function') {
+            classicFocusCleanup();
+            classicFocusCleanup = null;
           }
           if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
         };
@@ -27422,22 +27431,49 @@
         };
 
         let classicConnectInput = null;
+        const renderLiveAccessStatus = (tone, html) => {
+          if (!accessBoxEl || !accessBoxEl.isConnected) return null;
+          let liveBanner = accessBoxEl.querySelector('#con-access-status');
+          if (!liveBanner) {
+            liveBanner = document.createElement('div');
+            liveBanner.id = 'con-access-status';
+            liveBanner.style.cssText = 'padding:8px 10px;border-radius:6px;border:1px solid #93c5fd;font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+            const listEl = accessBoxEl.querySelector('#con-access-list');
+            if (listEl && listEl.parentNode === accessBoxEl) {
+              accessBoxEl.insertBefore(liveBanner, listEl);
+            } else {
+              accessBoxEl.appendChild(liveBanner);
+            }
+          }
+          const palette = tone === 'success'
+            ? { bg: '#dcfce7', bd: '#86efac', fg: '#14532d' }
+            : (tone === 'warning'
+              ? { bg: '#fffbeb', bd: '#fcd34d', fg: '#92400e' }
+              : (tone === 'error'
+                ? { bg: '#fef2f2', bd: '#fecaca', fg: '#991b1b' }
+                : { bg: '#eff6ff', bd: '#93c5fd', fg: '#1e3a8a' }));
+          liveBanner.style.background = palette.bg;
+          liveBanner.style.borderColor = palette.bd;
+          liveBanner.style.color = palette.fg;
+          liveBanner.innerHTML = html;
+          return liveBanner;
+        };
+
         const connectViaClassicFolderInput = (targetRow = null, suggestedCopyPath = '') => {
+          if (classicScanRunning) return;
           if (suggestedCopyPath && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
             navigator.clipboard.writeText(suggestedCopyPath).catch(() => {});
           }
+          const prePickMessage = suggestedCopyPath
+            ? `📋 Copied "${suggestedCopyPath}" to your clipboard! In the popup, click the top address bar, press Ctrl+V then Enter, and click Upload / Select Folder. Pick ONE photo subfolder (do NOT pick C:\\ or C:\\Users\\...) — Chrome's "Upload" prompt only grants local browser read access; nothing is uploaded to the internet.`
+            : 'Pick ONE photo subfolder (e.g. Documents2 or Downloads) — do NOT pick C:\\ or C:\\Users\\... (Chrome crawls all AppData/system files and can hang). Chrome\'s "Upload" prompt only grants local browser read access; nothing is uploaded to the internet.';
           accessStatusError = {
             tone: 'info',
-            message: suggestedCopyPath
-              ? `📋 Copied "${suggestedCopyPath}" to your clipboard! In the folder chooser popup, click the top address bar, press Ctrl+V then Enter, and click Upload / Select Folder.`
-              : 'Select your photo folder (or a parent folder like OneDrive) in the popup to load its photos directly.'
+            message: prePickMessage
           };
           const liveBanner = accessBoxEl && accessBoxEl.querySelector('#con-access-status');
           if (liveBanner) {
-            liveBanner.style.background = '#eff6ff';
-            liveBanner.style.borderColor = '#93c5fd';
-            liveBanner.style.color = '#1e3a8a';
-            liveBanner.textContent = accessStatusError.message;
+            renderLiveAccessStatus('info', `<span style="flex:1;min-width:220px;line-height:1.45;">${esc(prePickMessage)}</span>`);
           } else if (accessBoxEl) {
             refreshSourceAccessChecklist();
           }
@@ -27451,74 +27487,206 @@
             classicConnectInput.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
             overlay.appendChild(classicConnectInput);
           }
+
+          if (typeof classicFocusCleanup === 'function') {
+            classicFocusCleanup();
+            classicFocusCleanup = null;
+          }
+          let pickerSettled = false;
+          let waitTimer = null;
+          const onWindowFocus = () => {
+            window.removeEventListener('focus', onWindowFocus);
+            if (waitTimer) clearTimeout(waitTimer);
+            waitTimer = setTimeout(() => {
+              waitTimer = null;
+              if (!pickerSettled && !classicScanRunning && overlay.isConnected) {
+                renderLiveAccessStatus(
+                  'warning',
+                  '<span style="flex:1;min-width:220px;line-height:1.45;">⏳ Chrome is reading the folder you selected — please wait… (If you picked a huge folder like <code>C:\\Users\\...</code>, Chrome may take minutes crawling AppData/system files; refresh this tab to stop immediately and pick a smaller photo subfolder instead.)</span>'
+                );
+              }
+            }, 600);
+          };
+          classicFocusCleanup = () => {
+            window.removeEventListener('focus', onWindowFocus);
+            if (waitTimer) {
+              clearTimeout(waitTimer);
+              waitTimer = null;
+            }
+          };
+          window.addEventListener('focus', onWindowFocus);
+
           classicConnectInput.value = '';
+          classicConnectInput.oncancel = () => {
+            pickerSettled = true;
+            if (typeof classicFocusCleanup === 'function') {
+              classicFocusCleanup();
+              classicFocusCleanup = null;
+            }
+            accessStatusError = null;
+            refreshSourceAccessChecklist();
+          };
           classicConnectInput.onchange = async () => {
-            const rawFiles = classicConnectInput.files ? Array.from(classicConnectInput.files) : [];
-            classicConnectInput.value = '';
-            if (rawFiles.length === 0) return;
-
-            const byRelLower = new Map();
-            const bySubRelLower = new Map();
-            for (let i = 0; i < rawFiles.length; i++) {
-              const f = rawFiles[i];
-              const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
-              const fSegs = rel.split('/').filter(Boolean);
-              if (fSegs.length === 0) continue;
-              const lowerJoined = fSegs.map((s) => s.toLowerCase()).join('/');
-              if (!byRelLower.has(lowerJoined)) byRelLower.set(lowerJoined, f);
-              if (fSegs.length > 1) {
-                const subJoined = fSegs.slice(1).map((s) => s.toLowerCase()).join('/');
-                if (!bySubRelLower.has(subJoined)) bySubRelLower.set(subJoined, f);
-              }
+            pickerSettled = true;
+            if (typeof classicFocusCleanup === 'function') {
+              classicFocusCleanup();
+              classicFocusCleanup = null;
+            }
+            const filesList = classicConnectInput.files;
+            const totalFiles = filesList ? filesList.length : 0;
+            if (totalFiles === 0) {
+              classicConnectInput.value = '';
+              return;
             }
 
-            const targetSources = targetRow && targetRow.source === 'nas'
-              ? [['nas', photoLibraryIndex.nas]]
-              : [['local', photoLibraryIndex.local], ['nas', photoLibraryIndex.nas]];
-            let matchedCount = 0;
-            for (let sIdx = 0; sIdx < targetSources.length; sIdx++) {
-              const [srcKey, list] = targetSources[sIdx];
-              if (!Array.isArray(list)) continue;
-              for (let i = 0; i < list.length; i++) {
-                const r = list[i];
-                if (!r) continue;
-                const rawRel = String(r.webkitRelativePath || `${r.path || ''}/${r.name || ''}`).replace(/\\/g, '/');
-                const segs = rawRel.split('/').filter(Boolean).map((s) => s.toLowerCase());
-                let hit = null;
-                for (let st = 0; st < segs.length; st++) {
-                  const cand = byRelLower.get(segs.slice(st).join('/'));
-                  if (cand) {
-                    hit = cand;
-                    break;
-                  }
-                }
-                if (!hit && targetRow && targetRow.source === srcKey) {
-                  const rInfo = getSourceFolderInfo(srcKey, r);
-                  if (rInfo && rInfo.groupKey === targetRow.info.groupKey && segs.length > targetRow.info.depth + 1) {
-                    hit = bySubRelLower.get(segs.slice(targetRow.info.depth + 1).join('/')) || null;
-                  }
-                }
-                if (hit) {
-                  r.fileObj = hit;
-                  matchedCount++;
+            classicScanRunning = true;
+            classicScanAbort = false;
+            try {
+              const firstRel = String((filesList[0] && filesList[0].webkitRelativePath) || '').replace(/\\/g, '/');
+              const topPicked = firstRel ? firstRel.split('/').filter(Boolean)[0] || 'selected folder' : 'selected folder';
+
+              const targetSources = targetRow && targetRow.source === 'nas'
+                ? [['nas', photoLibraryIndex.nas]]
+                : [['local', photoLibraryIndex.local], ['nas', photoLibraryIndex.nas]];
+              const neededNames = new Set();
+              for (let sIdx = 0; sIdx < targetSources.length; sIdx++) {
+                const list = targetSources[sIdx][1];
+                if (!Array.isArray(list)) continue;
+                for (let i = 0; i < list.length; i++) {
+                  const r = list[i];
+                  if (r && r.name) neededNames.add(String(r.name).toLowerCase());
                 }
               }
-            }
 
-            const topPicked = rawFiles[0] && rawFiles[0].webkitRelativePath
-              ? rawFiles[0].webkitRelativePath.split('/')[0]
-              : 'selected folder';
-            if (matchedCount > 0) {
-              accessStatusError = {
-                tone: 'success',
-                message: `✓ Connected ${matchedCount.toLocaleString()} photo${matchedCount === 1 ? '' : 's'} from "${topPicked}"! Those folders are now Ready.`
+              const byRelLower = new Map();
+              const bySubRelLower = new Map();
+              let candidateCount = 0;
+              let lastUiAt = 0;
+              const CHUNK_SIZE = 4000;
+
+              const renderClassicProgress = (scannedCount, label) => {
+                const pct = totalFiles > 0 ? Math.min(100, Math.round((scannedCount / totalFiles) * 100)) : 0;
+                const bannerEl = renderLiveAccessStatus(
+                  'info',
+                  `<div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:5px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <span style="line-height:1.4;">${label}</span>
+                      <button type="button" class="btn sm" id="btn-con-classic-cancel" style="padding:2px 8px;font-size:11px;">⏹ Cancel</button>
+                    </div>
+                    <div style="height:6px;background:#dbeafe;border-radius:999px;overflow:hidden;border:1px solid #93c5fd;">
+                      <div style="height:100%;width:${pct}%;background:#2563eb;transition:width 0.1s ease;"></div>
+                    </div>
+                  </div>`
+                );
+                const cancelBtn = bannerEl && bannerEl.querySelector('#btn-con-classic-cancel');
+                if (cancelBtn) {
+                  cancelBtn.onclick = () => {
+                    classicScanAbort = true;
+                    cancelBtn.disabled = true;
+                    cancelBtn.textContent = 'Stopping...';
+                  };
+                }
               };
-              if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
-            } else {
-              accessStatusError = {
-                tone: 'error',
-                message: `Selected folder "${topPicked}" (${rawFiles.length.toLocaleString()} files) did not match the indexed photo paths${suggestedCopyPath ? ` for "${suggestedCopyPath}"` : ''}. Paste "${suggestedCopyPath || 'the exact folder path'}" (Ctrl+V) into Explorer's top address bar and select that folder.`
-              };
+
+              renderClassicProgress(
+                0,
+                `⏳ Matching "${esc(topPicked)}"… scanned 0 / ${totalFiles.toLocaleString()} files (0 candidate photos found)`
+              );
+              await yieldEventLoop();
+
+              for (let start = 0; start < totalFiles; start += CHUNK_SIZE) {
+                if (classicScanAbort) break;
+                const end = Math.min(start + CHUNK_SIZE, totalFiles);
+                for (let i = start; i < end; i++) {
+                  const f = filesList[i];
+                  if (!f || !f.name || !neededNames.has(f.name.toLowerCase())) continue;
+                  const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+                  const fSegs = rel.split('/').filter(Boolean);
+                  if (fSegs.length === 0) continue;
+                  const lowerJoined = fSegs.map((s) => s.toLowerCase()).join('/');
+                  if (!byRelLower.has(lowerJoined)) byRelLower.set(lowerJoined, f);
+                  if (fSegs.length > 1) {
+                    const subJoined = fSegs.slice(1).map((s) => s.toLowerCase()).join('/');
+                    if (!bySubRelLower.has(subJoined)) bySubRelLower.set(subJoined, f);
+                  }
+                  candidateCount++;
+                }
+                const now = Date.now();
+                if (start === 0 || end >= totalFiles || now - lastUiAt >= 120) {
+                  lastUiAt = now;
+                  renderClassicProgress(
+                    end,
+                    `⏳ Matching "${esc(topPicked)}"… scanned ${end.toLocaleString()} / ${totalFiles.toLocaleString()} files (${candidateCount.toLocaleString()} candidate photo${candidateCount === 1 ? '' : 's'} found)`
+                  );
+                }
+                await yieldEventLoop();
+              }
+
+              let matchedCount = 0;
+              if (!classicScanAbort) {
+                renderClassicProgress(
+                  totalFiles,
+                  `⏳ Linking matched photos in "${esc(topPicked)}"… (${candidateCount.toLocaleString()} candidate${candidateCount === 1 ? '' : 's'})`
+                );
+                await yieldEventLoop();
+
+                let processedRecs = 0;
+                for (let sIdx = 0; sIdx < targetSources.length; sIdx++) {
+                  if (classicScanAbort) break;
+                  const [srcKey, list] = targetSources[sIdx];
+                  if (!Array.isArray(list)) continue;
+                  for (let i = 0; i < list.length; i++) {
+                    if (processedRecs > 0 && processedRecs % 5000 === 0) {
+                      await yieldEventLoop();
+                      if (classicScanAbort) break;
+                    }
+                    processedRecs++;
+                    const r = list[i];
+                    if (!r) continue;
+                    const rawRel = String(r.webkitRelativePath || `${r.path || ''}/${r.name || ''}`).replace(/\\/g, '/');
+                    const segs = rawRel.split('/').filter(Boolean).map((s) => s.toLowerCase());
+                    let hit = null;
+                    for (let st = 0; st < segs.length; st++) {
+                      const cand = byRelLower.get(segs.slice(st).join('/'));
+                      if (cand) {
+                        hit = cand;
+                        break;
+                      }
+                    }
+                    if (!hit && targetRow && targetRow.source === srcKey) {
+                      const rInfo = getSourceFolderInfo(srcKey, r);
+                      if (rInfo && rInfo.groupKey === targetRow.info.groupKey && segs.length > targetRow.info.depth + 1) {
+                        hit = bySubRelLower.get(segs.slice(targetRow.info.depth + 1).join('/')) || null;
+                      }
+                    }
+                    if (hit) {
+                      r.fileObj = hit;
+                      matchedCount++;
+                    }
+                  }
+                }
+              }
+
+              if (classicScanAbort) {
+                accessStatusError = {
+                  tone: 'info',
+                  message: `Stopped reading "${topPicked}" before completion.`
+                };
+              } else if (matchedCount > 0) {
+                accessStatusError = {
+                  tone: 'success',
+                  message: `✓ Connected ${matchedCount.toLocaleString()} photo${matchedCount === 1 ? '' : 's'} from "${topPicked}"! Those folders are now Ready.`
+                };
+                if (progAlert) { progAlert.hidden = true; progAlert.innerHTML = ''; }
+              } else {
+                accessStatusError = {
+                  tone: 'error',
+                  message: `Selected folder "${topPicked}" (${totalFiles.toLocaleString()} files) did not match the indexed photo paths${suggestedCopyPath ? ` for "${suggestedCopyPath}"` : ''}. Paste "${suggestedCopyPath || 'the exact folder path'}" (Ctrl+V) into Explorer's top address bar and select that folder.`
+                };
+              }
+            } finally {
+              classicScanRunning = false;
+              classicConnectInput.value = '';
             }
             refreshPlanBanner();
             await refreshSourceAccessChecklist();
@@ -27800,6 +27968,13 @@
             return;
           }
 
+          const pickNameCounts = new Map();
+          for (const grp of groupMap.values()) {
+            if (grp.source !== 'local') continue;
+            const pLower = String(grp.info.pickName || '').toLowerCase();
+            if (pLower) pickNameCounts.set(pLower, (pickNameCounts.get(pLower) || 0) + 1);
+          }
+
           const rows = [];
           for (const grp of groupMap.values()) {
             if (grp.sampleRecs.length < 40 && grp.extraSampleRecs.length > 0) {
@@ -27837,6 +28012,40 @@
                   candidate = null;
                   state = 'needs_pick';
                 }
+              } else if (grp.source === 'local' && grp.info.isSubfolder) {
+                const pickLower = String(grp.info.pickName || '').toLowerCase();
+                const pickCand = (pickLower && (grantedLocalHandles.get(pickLower) || _localFolderHandles.get(pickLower))) || null;
+                if (pickCand) {
+                  try {
+                    const perm = typeof pickCand.queryPermission === 'function'
+                      ? await pickCand.queryPermission({ mode: permMode })
+                      : 'granted';
+                    if (perm === 'granted') {
+                      let matchedSample = grp.sampleRecs.length === 0;
+                      for (let s = 0; s < grp.sampleRecs.length && s < 5; s++) {
+                        try {
+                          await resolveLocalFileInRoot(pickCand, grp.sampleRecs[s], null, grp.info.depth + 1);
+                          matchedSample = true;
+                          break;
+                        } catch (probeErr) {
+                          if (probeErr && probeErr.name !== 'NotFoundError') break;
+                        }
+                      }
+                      if (matchedSample) {
+                        candidate = pickCand;
+                        state = 'ready';
+                        grantedLocalHandles.set(grp.info.handleKey, pickCand);
+                        saveLocalFolderHandleToDb(pickCand, grp.info.handleKey).catch(() => {});
+                      }
+                    } else if (
+                      pickNameCounts.get(pickLower) === 1
+                      && !/^(documents|pictures|downloads|desktop|photos|images|videos|music|new folder|onedrive)$/i.test(pickLower)
+                    ) {
+                      candidate = pickCand;
+                      state = 'needs_perm';
+                    }
+                  } catch (_) {}
+                }
               }
             }
             const subCount = grp.source === 'local' && !grp.info.isRootFiles
@@ -27866,16 +28075,9 @@
           const skippedAppRows = rows.filter((r) => r.state === 'skipped' && r.isAppSystem);
           const skippedAppPhotos = skippedAppRows.reduce((sum, r) => sum + r.count, 0);
 
-          let suggestedBatchLocalPath = '';
-          if (unreadyLocalRows.length > 0) {
-            const firstOneDrive = unreadyLocalRows.find((r) => Array.isArray(r.info.dispParts) && r.info.dispParts.some((p) => /^onedrive/i.test(p)));
-            if (firstOneDrive && isWindowsPlatform && winProfileRoots.has(firstOneDrive.info.topRootLower)) {
-              const odIdx = firstOneDrive.info.dispParts.findIndex((p) => /^onedrive/i.test(p));
-              suggestedBatchLocalPath = `C:\\Users\\${firstOneDrive.info.dispParts.slice(0, odIdx + 1).join('\\')}`;
-            } else {
-              suggestedBatchLocalPath = unreadyLocalRows[0].realPath || '';
-            }
-          }
+          const suggestedBatchLocalPath = unreadyLocalRows.length > 0
+            ? (unreadyLocalRows[0].realPath || '')
+            : '';
 
           accessBoxEl.hidden = false;
           accessBoxEl.style.display = 'flex';
@@ -27893,7 +28095,7 @@
               ? `<button type="button" class="btn primary" id="btn-con-allow-all" style="padding:4px 10px;font-size:11.5px;">🔓 Reconnect Saved Folder${needsPermRows.length === 1 ? '' : 's'} (${needsPermRows.length})</button>`
               : '',
             permMode !== 'readwrite' && unreadyLocalRows.length > 0
-              ? `<button type="button" class="btn primary" id="btn-con-classic-batch" style="padding:4px 10px;font-size:11.5px;" title="Pick a folder (or parent folder like OneDrive or Downloads) to load all its photos in 1 step — works even on folders Chrome blocks">📂 Load PC Folder(s) via Classic Reader</button>`
+              ? `<button type="button" class="btn" id="btn-con-classic-batch" style="padding:4px 10px;font-size:11.5px;" title="Pick ONE photo subfolder (e.g. Downloads or Documents2) — never pick C:\\ or C:\\Users\\... because Chrome will crawl every system/AppData file">📂 Classic Reader (1 Folder)</button>`
               : '',
             unskippedAppRows.length > 0
               ? `<button type="button" class="btn" id="btn-con-skip-app" style="padding:3px 9px;font-size:11.5px;">🧹 Hide App &amp; System (${unskippedAppRows.length})</button>`
@@ -27926,7 +28128,8 @@
               ${quickButtonsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${quickButtonsHtml}</div>` : ''}
             </div>
             <div style="font-size:11.5px;color:#475569;line-height:1.45;">
-              Clicking <strong>📁 Connect</strong> automatically copies that row's exact folder path to your clipboard — in the Windows Explorer popup, click the top address bar, press <code>Ctrl+V</code> + <code>Enter</code>, and click <strong>Select Folder</strong>. Once connected via <strong>📁 Connect</strong>, folders stay saved for 1-click reconnect. (If Chrome blocks a Windows folder like <code>Downloads</code> or <code>OneDrive</code>, use <strong>📂 Classic</strong>.)
+              <strong>Why Connect buttons appear:</strong> Chrome's privacy sandbox requires permission to read PC folders indexed via Turbo Scan or a previous session, and Chrome blocks selecting <code>C:\\</code> or <code>C:\\Users\\...</code> all at once.<br>
+              <strong>What to click:</strong> Click <strong>📁 Connect</strong> on each row (instant, doesn't pre-scan files, copies the exact path for <code>Ctrl+V</code> + <code>Enter</code>, and stays saved for 1-click reconnect). Use <strong>📂 Classic</strong> only for a single photo subfolder if Chrome blocks <code>Connect</code> — <strong>never pick <code>C:\\</code> or <code>C:\\Users\\...</code></strong> in Classic Reader (Chrome's "Upload" prompt is local-only; nothing is uploaded to the internet).
             </div>
             ${autoSkipNoteHtml}
             ${statusAlertHtml}
@@ -29110,7 +29313,7 @@
               if (progErrors) { progErrors.hidden = true; progErrors.innerHTML = ''; }
               if (progAlert) {
                 progAlert.hidden = false;
-                progAlert.innerHTML = `<div><strong>🔑 Connect remaining source folder${missingFolders.length === 1 ? '' : 's'} above:</strong> Click <strong>🔓 Reconnect</strong> or <strong>📁 Connect</strong> (which copies the exact path to your clipboard so you can <code>Ctrl+V</code> + <code>Enter</code> in Windows Explorer — or use <strong>📂 Load PC Folder(s) via Classic Reader</strong>) for: <strong>${esc(missingFolders.join(', '))}</strong>.</div>`;
+                progAlert.innerHTML = `<div><strong>🔑 Connect remaining source folder${missingFolders.length === 1 ? '' : 's'} above:</strong> Click <strong>🔓 Reconnect</strong> or <strong>📁 Connect</strong> (which copies the exact path to your clipboard so you can <code>Ctrl+V</code> + <code>Enter</code> in Windows Explorer — or use <strong>📂 Classic Reader (1 Folder)</strong> for a single subfolder) for: <strong>${esc(missingFolders.join(', '))}</strong>.</div>`;
               }
               notify(`Connect remaining folder access above first (${missingFolders.join(', ')}).`);
               return;
