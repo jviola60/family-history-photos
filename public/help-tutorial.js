@@ -1,36 +1,36 @@
 /**
- * Family History Photos - Interactive Workflow Guide & Visual Tutorial
- * Designed for 60+ family archivists with large high-contrast text,
- * clear 4-step roadmap, real screen pictures (click to enlarge),
+ * Family History Photos - Interactive Workflow Guide & Help
+ * Clear step-by-step instructions, updated screenshots (click to enlarge),
  * dockable follow-along mode, and plain-English answers.
  */
 (() => {
   'use strict';
 
   const ROADMAP = [
-    { num: 1, label: 'Gather Sources' },
-    { num: 2, label: 'Identify & Re-Link' },
-    { num: 3, label: 'Restore' },
-    { num: 4, label: 'Save & Share' }
+    { num: 1, label: 'Gather', firstStepIdx: 0 },
+    { num: 2, label: 'Organize & Tag', firstStepIdx: 1 },
+    { num: 3, label: 'Restore', firstStepIdx: 4 },
+    { num: 4, label: 'Save & Share', firstStepIdx: 5 }
   ];
 
   const STEPS = [
     {
       step: 1,
       stageNum: 1,
-      badge: 'Lesson 1 of 6 • Step 1: Gather Sources',
-      title: 'Step 1: Load Your Photo Sources & PAF Family Tree',
-      shortTitle: '1. Gather Sources',
-      desc: 'Start in <strong>1. Gather Sources</strong> purely to bring your materials into the app. Load a few favorite pictures, a whole computer folder, Cloud albums, and your exported PAF / GEDCOM (<code>.ged</code>) family tree file.',
+      badge: 'Lesson 1 of 6 · Gather',
+      title: 'Step 1: Load your photos and optional family tree',
+      shortTitle: '1. Gather',
+      desc: 'Start in <strong>1 Gather</strong> to bring your materials into the app. Open a few favorite pictures, scan a local folder or NAS drive, import from Cloud storage, and load an optional PAF or GEDCOM (<code>.ged</code>) family tree.',
       bullets: [
-        '<strong>Pick Photo(s) or Scan Folder:</strong> Opens pictures from your computer or camera without copying them to any cloud server.',
-        '<strong>Load PAF / GEDCOM (.ged):</strong> Imports <strong>all people</strong> (even 7,000+ or 100,000+ relatives), dates, notes, and original PAF photo filenames, and keeps your tree saved automatically across visits.',
-        '<strong>Then Move to Step 2:</strong> Matching, folder re-linking, and facial recognition happen next inside Step 2.'
+        '<strong>Pick photos or Scan folder:</strong> Opens pictures from your computer or USB drive privately in your browser without copying them to any server.',
+        '<strong>Cloud storage &amp; Network drive (NAS):</strong> Index large libraries from Google Drive, Google Photos, OneDrive, iCloud ZIP, or a QNAP/Synology/SMB NAS without filling your hard drive.',
+        '<strong>Family tree (.ged) &amp; Consolidate unique photos:</strong> Import your PAF, Ancestry, or MyHeritage <code>.ged</code> tree (kept saved automatically across visits), or copy unique photos while skipping duplicates.',
+        '<strong>Connected accounts:</strong> Sign into FamilySearch Beta or Google Drive only if you use them, then click <strong>Continue to Organize &amp; Tag</strong>.'
       ],
-      tip: 'Step 1 only loads your sources privately on your computer. Once your .ged tree and photos are loaded, click "Continue to Step 2: Identify, Re-Link & Tag".',
-      screenshot: './help-screenshots/step-1-gather.png',
-      screenshotCaption: 'Step 1 Gather Sources screen: load photos, a folder, your PAF/GEDCOM (.ged) tree, or Cloud albums.',
-      actionText: '📁 Go to Step 1: Gather Sources',
+      tip: 'Step 1 only gathers your sources on your device. Photo matching, folder re-linking, face recognition, and tagging happen next in Step 2.',
+      screenshot: './help-screenshots/step-1-gather.png?v=20261209',
+      screenshotCaption: 'Gather screen: load computer or USB photos, Cloud storage, NAS, or a .ged family tree.',
+      actionText: 'Go to Gather',
       runAction: (app) => {
         if (app && app.setMode) app.setMode('gather');
         highlightElement('#section-gather');
@@ -39,19 +39,19 @@
     {
       step: 2,
       stageNum: 2,
-      badge: 'Lesson 2 of 6 • Step 2: Identify & Face Match',
-      title: 'Step 2 (Photos): Facial Recognition, Name Faces & Stories',
-      shortTitle: '2A. Face Match & Ledger',
-      desc: 'In <strong>2. Identify, Re-Link &amp; Tag</strong>, click any photo row in the table (or switch to <strong>Contact sheet</strong>) to tag faces, check dates and places, or click <strong>🧠 Match Faces Across Photos</strong> to recognize unnamed relatives automatically.',
+      badge: 'Lesson 2 of 6 · Organize & Tag',
+      title: 'Step 2 (Ledger): Match faces, name relatives, and edit details',
+      shortTitle: '2A. Ledger & Face Match',
+      desc: 'In <strong>2 Organize &amp; Tag</strong>, click any photo row in the <strong>Ledger</strong> (or switch to <strong>Contact sheet</strong>) to tag relatives, edit dates and places, or click <strong>Match faces</strong> in the top bar to recognize unnamed people automatically.',
       bullets: [
-        '<strong>Blow Up &amp; Tag Faces:</strong> Zooms in large on group photos and learns each relative\'s face as soon as you tag them.',
-        '<strong>🧠 Match Faces Across Photos:</strong> Compares unnamed faces across your whole loaded batch against relatives you already tagged, shows side-by-side face crops, and asks you to <strong>Confirm &amp; Link to PAF</strong> with one click.',
-        '<strong>Pull from PAF / GEDCOM &amp; Save:</strong> Linking a relative copies their birth/death details from your <code>.ged</code> tree cleanly.'
+        '<strong>Open Face Studio / Tag faces in Studio:</strong> Zooms in large on group portraits so you can draw or adjust face boxes and tag relatives quickly.',
+        '<strong>Match faces:</strong> Compares unnamed faces across your album against relatives you already tagged, shows side-by-side crops, and lets you confirm each match.',
+        '<strong>Pull from PAF / GEDCOM &amp; Row actions:</strong> Link relatives directly to your <code>.ged</code> tree, or click <strong>Lab</strong>, <strong>Review</strong>, or <strong>Delete</strong> on any row.'
       ],
-      tip: 'Always confirm suggested face matches side-by-side so lookalike siblings or cousins are never mixed up!',
-      screenshot: './help-screenshots/step-2-identify.png',
-      screenshotCaption: 'Step 2 Photo Ledger: run Facial Recognition across photos or click any photo to tag relatives on the right.',
-      actionText: '🏷️ Go to Step 2: Photo Ledger',
+      tip: 'Always review suggested face matches side by side so lookalike siblings or cousins are never mixed up.',
+      screenshot: './help-screenshots/step-2-identify.png?v=20261209',
+      screenshotCaption: 'Organize & Tag Ledger: run Match faces or select any print to tag relatives on the right.',
+      actionText: 'Go to Photo Ledger',
       runAction: (app) => {
         if (app && app.setMode) app.setMode('catalog');
         if (app && app.setLayout) app.setLayout('ledger');
@@ -61,19 +61,19 @@
     {
       step: 3,
       stageNum: 2,
-      badge: 'Lesson 3 of 6 • Step 2: People / Tree & Re-Link',
-      title: 'Step 2 (People / Tree): Re-Link Folders & Browse Every Relative',
-      shortTitle: '2B. Re-Link & PAF People',
-      desc: 'Click <strong>People / Tree</strong> in Step 2 to see <strong>all imported relatives</strong> from your PAF / GEDCOM file, scan local folders or Google Drive for matching PAF filenames, or attach photos directly to anyone.',
+      badge: 'Lesson 3 of 6 · Organize & Tag',
+      title: 'Step 2 (People / Tree): Re-link folders and browse every relative',
+      shortTitle: '2B. People / Tree',
+      desc: 'Switch to <strong>People / Tree</strong> inside <strong>2 Organize &amp; Tag</strong> to view everyone in your family tree, scan Google Drive or local folders for matching PAF filenames, and attach photos directly to any relative.',
       bullets: [
-        '<strong>Browse All People (With Pagination):</strong> Switch easily between <strong>All People</strong>, <strong>With Linked Photos</strong>, <strong>Has PAF Photo Clue</strong>, and <strong>Needs a Photo</strong>, or search any relative by name and click <strong>Show 60 More People</strong>.',
-        '<strong>📁 Scan Local Folder / ☁️ Scan Google Drive:</strong> Scans folders on your computer or Google Drive against every filename and name in your <code>.ged</code> tree, importing and linking only matching PAF photos automatically.',
-        '<strong>➕ Add Photo from Computer / 🔗 Link Existing Photo:</strong> Attach new computer photos or already-loaded scans straight to any relative\'s PAF record.'
+        '<strong>Filter your family list:</strong> Switch between <strong>All relatives</strong>, <strong>Have photos</strong>, <strong>Suggested matches</strong>, and <strong>Need a photo</strong>, or search by name.',
+        '<strong>Scan Google Drive or computer folder:</strong> Matches your indexed folders against filenames and names in your <code>.ged</code> tree so you can review and link matches in batches.',
+        '<strong>Attach photos directly:</strong> Add computer files or link existing album photos straight to any relative on the list.'
       ],
-      tip: 'Loaded 7,000+ relatives in Step 1? Every single one is listed here in Step 2 -> People / Tree with linked relatives pinned at the top!',
-      screenshot: './help-screenshots/step-2-people.png',
-      screenshotCaption: 'Step 2 People / Tree: scan local/Drive folders for PAF matches, run face recognition, or browse all imported people.',
-      actionText: '🌳 Open Step 2: People / Tree View',
+      tip: 'Loaded thousands of relatives in Gather? Every person is searchable here in People / Tree, with linked relatives easy to filter at the top.',
+      screenshot: './help-screenshots/step-2-people.png?v=20261209',
+      screenshotCaption: 'People / Tree view: load or change your .ged tree, scan folders for matches, and attach photos by person.',
+      actionText: 'Open People / Tree',
       runAction: (app) => {
         if (app && app.setMode) app.setMode('catalog');
         if (app && app.setLayout) app.setLayout('people');
@@ -83,19 +83,19 @@
     {
       step: 4,
       stageNum: 2,
-      badge: 'Lesson 4 of 6 • Step 2: Map Pins',
-      title: 'Step 2 (Global Map): Pin Where Memories Happened',
-      shortTitle: '2C. Interactive Family Map',
-      desc: 'Bring family history to life geographically! Every photo with an address or camera GPS appears as a camera pin on the interactive <strong>Global Map</strong>.',
+      badge: 'Lesson 4 of 6 · Organize & Tag',
+      title: 'Step 2 (Global Map): Pin where family memories happened',
+      shortTitle: '2C. Global Map',
+      desc: 'Open <strong>Global Map</strong> to see where your family photos were taken. Every print with an address or camera GPS coordinate appears as an interactive pin.',
       bullets: [
-        '<strong>Easy Address Lookup:</strong> Type any address or town (for example, <em>"1633 W Wooster St, Bowling Green, OH"</em>) in the right panel and click <strong>Drop Pin</strong>.',
-        '<strong>Filter by Family Line or Decade:</strong> Show just one side of the family (like Costello, Gill, or Viola) or one decade at a time.',
-        '<strong>Click Any Pin:</strong> Opens a popup preview of that photo right on the map.'
+        '<strong>Easy address lookup:</strong> Type any address or town in the right-hand Location field and click <strong>Drop pin</strong> (or <strong>Auto-geocode address &amp; EXIF</strong>).',
+        '<strong>Filter by branch or decade:</strong> View one family branch or one decade at a time, or click <strong>Fit all pins</strong> to see the whole map.',
+        '<strong>Click any pin:</strong> Preview the photo right on the map and jump straight to <strong>Open Lab</strong> or <strong>Inspect in Ledger</strong>.'
       ],
-      tip: 'Smartphones and modern digital cameras often save GPS coordinates inside JPEG files — we map those for you automatically when loaded!',
-      screenshot: './help-screenshots/step-2-map.png',
-      screenshotCaption: 'Step 2 Global Map: filter pins by family branch or decade and click any pin to preview.',
-      actionText: '🗺️ Open Step 2: Global Map',
+      tip: 'Phones and digital cameras often store GPS coordinates inside JPEG files, which are mapped automatically when loaded.',
+      screenshot: './help-screenshots/step-2-map.png?v=20261209',
+      screenshotCaption: 'Global Map: filter pins by family branch or decade and click any pin to preview or open Photo Lab.',
+      actionText: 'Open Global Map',
       runAction: (app) => {
         if (app && app.setMode) app.setMode('catalog');
         if (app && app.setLayout) app.setLayout('map');
@@ -105,19 +105,19 @@
     {
       step: 5,
       stageNum: 3,
-      badge: 'Lesson 5 of 6 • Step 3: Restore (Optional)',
-      title: 'Step 3 (Optional): Clean & Sharpen Old Photos',
-      shortTitle: '3. Photo Lab Repairs',
-      desc: 'Have faded, blurry, black-and-white, or scratched prints? Step 3 (<strong>Restore Photos</strong>) lets you gently clean them up before saving or sharing.',
+      badge: 'Lesson 5 of 6 · Restore (Optional)',
+      title: 'Step 3 (Optional): Restore faded, blurry, or damaged scans',
+      shortTitle: '3. Restore (Photo Lab)',
+      desc: 'Have faded, blurry, black-and-white, or scratched prints? Open <strong>3 Restore</strong> (Photo Lab) to clean and upscale them non-destructively before saving or sharing.',
       bullets: [
-        '<strong>6 Easy Repair Tabs:</strong> 4K Restore (sharpens faces), Color &amp; Cast (colorizes B&amp;W prints), Light &amp; Tone, Crop &amp; Tilt, Magic Eraser (paint over creases), and Red-Eye removal.',
-        '<strong>Compare Before &amp; After:</strong> Drag the yellow center line left and right across the photo to compare the original with your repaired version.',
-        '<strong>Safe Undo &amp; Reset:</strong> Your original picture is never harmed — you can Undo a change or click Reset anytime.'
+        '<strong>Restore photo to 4K &amp; Quick repairs:</strong> Upscale small scans to 4K, apply the <strong>1980s wedding &amp; portrait fix</strong>, smooth pixelation, or erase specks and dots in one click.',
+        '<strong>6 repair tabs:</strong> Switch between <strong>4K Restore</strong>, <strong>Color &amp; Cast</strong>, <strong>Light &amp; Tone</strong>, <strong>Crop &amp; Tilt</strong>, <strong>Eraser</strong>, and <strong>Red-Eye</strong>.',
+        '<strong>Compare &amp; Save safely:</strong> Drag the split line left and right to compare Before and After, click <strong>Undo</strong> or <strong>Reset</strong> anytime, and click <strong>Save &amp; return to photos</strong> when finished.'
       ],
-      tip: 'Step 3 is completely optional! If your photo already looks great, click the green "Next: Step 4 — Save & Share →" button to move on.',
-      screenshot: './help-screenshots/step-3-restore.png',
-      screenshotCaption: 'Step 3 Photo Lab: drag the center line to compare Before & After and choose repairs on the right.',
-      actionText: '✨ Open Step 3: Photo Lab',
+      tip: 'Step 3 is optional. If a photo already looks sharp, click "Continue to Save & Share" at the top right to move ahead.',
+      screenshot: './help-screenshots/step-3-restore.png?v=20261209',
+      screenshotCaption: 'Photo Lab: compare original vs. restored with the split curtain and run 4K restore or quick repairs.',
+      actionText: 'Open Photo Lab',
       runAction: (app) => {
         if (app && app.setMode) app.setMode('lab');
         highlightElement('#section-lab');
@@ -126,19 +126,19 @@
     {
       step: 6,
       stageNum: 4,
-      badge: 'Lesson 6 of 6 • Step 4: Save & Share',
-      title: 'Step 4: Sync to FamilySearch & Save Permanent Backups',
-      shortTitle: '4. Sync, Resume & Back Up',
-      desc: 'When your photos and people are ready, open <strong>4. Save &amp; Share</strong> to upload to FamilySearch Beta or download permanent JPEG copies with names and stories stored inside the file.',
+      badge: 'Lesson 6 of 6 · Save & Share',
+      title: 'Step 4: Sync to FamilySearch and save permanent JPEG backups',
+      shortTitle: '4. Save & Share',
+      desc: 'When your photos and tags are ready, open <strong>4 Save &amp; Share</strong> to sync relatives and memories to FamilySearch Beta, export JPEGs with embedded metadata, or verify Google Drive backups.',
       bullets: [
-        '<strong>▶ Pick Up Where You Left Off:</strong> Card 1 remembers every relative you already synced to FamilySearch Beta (<code>✓ Synced</code>) and keeps the rest ready under <strong>Not Synced Yet</strong> so you never repeat work.',
-        '<strong>⚖️ Compare First Before Updating:</strong> Review side-by-side what is already on FamilySearch Beta versus your PAF/GEDCOM notes, check what you want to add, and apply cleanly.',
-        '<strong>💾 Save JPEGs, 4K ZIP &amp; Drive Verify:</strong> Download JPEGs with embedded EXIF/IPTC stories inside the photo, copy Ancestry/MyHeritage citations, or verify your Google Drive backup folder.'
+        '<strong>PAF / GEDCOM to FamilySearch Beta Sync:</strong> Remembers every relative you already synced so you can click <strong>Pick up where I left off</strong> anytime.',
+        '<strong>Upload to FamilySearch Memories:</strong> Click <strong>Compare</strong> to check existing records side by side, then click <strong>Upload</strong> for single photos or batch uploads.',
+        '<strong>Save JPEG Backups, 4K ZIP &amp; Drive Verify:</strong> Download a 4K Archive ZIP, save JPEGs with names, dates, places, and stories baked into EXIF/IPTC metadata, copy Ancestry/MyHeritage citations, or verify your Google Drive backup folder with MD5 checksums.'
       ],
-      tip: 'If someone in your photo is not on FamilySearch yet (like a new spouse or grandchild), use "+ Add to FS" in Step 2 or "+ Not a Match? Create New Person" during Compare to add them and link them to their spouse, parents, or children!',
-      screenshot: './help-screenshots/step-4-save.png',
-      screenshotCaption: 'Step 4 Save & Share: resume FamilySearch syncing, upload Memories, export JPEGs, and verify Drive backups.',
-      actionText: '💾 Go to Step 4: Save & Share',
+      tip: 'If someone in your photo is not on FamilySearch yet, use "+ Add to FS" in Organize & Tag or create their record during Compare.',
+      screenshot: './help-screenshots/step-4-save.png?v=20261209',
+      screenshotCaption: 'Save & Share: resume FamilySearch syncing, upload Memories, export 4K JPEGs, and verify Drive backups.',
+      actionText: 'Go to Save & Share',
       runAction: (app) => {
         if (app && app.setMode) app.setMode('sync');
         highlightElement('#section-sync');
@@ -148,42 +148,37 @@
 
   const FAQS = [
     {
-      q: 'Why did Step 1 show 7,000+ people imported — where do I see everyone and scan my photo folders?',
-      a: 'Step 1 is strictly for loading your <code>.ged</code> file and photo sources. Once loaded, click <strong>Continue to Step 2: Identify, Re-Link &amp; Tag</strong> (or open <strong>People / Tree</strong> in Step 2). All imported relatives appear there with filter tabs (<strong>All People</strong>, <strong>With Linked Photos</strong>, <strong>Has PAF Photo Clue</strong>, <strong>Needs a Photo</strong>), a <strong>Show 60 More People</strong> button, and tools to <strong>📁 Scan Local Folder for PAF Matches</strong> or <strong>☁️ Scan Google Drive for PAF Matches</strong>.'
+      q: 'Why did Gather load my .ged tree — where do I browse all relatives and scan folders?',
+      a: '<strong>1 Gather</strong> is only for loading your photo sources and <code>.ged</code> file. Once loaded, click <strong>Continue to Organize &amp; Tag</strong> and switch to the <strong>People / Tree</strong> tab. Every relative appears there with filters (<strong>All relatives</strong>, <strong>Have photos</strong>, <strong>Suggested matches</strong>, <strong>Need a photo</strong>) plus buttons to scan Google Drive or a computer folder for matching files.'
     },
     {
-      q: 'How does Facial Recognition help match relatives across photos and link to PAF?',
-      a: 'Whenever you tag a face in a photo (using <strong>Blow Up &amp; Tag Faces</strong> or single-person portrait tags), the app learns that relative locally in your browser. Click <strong>🧠 Match Faces Across Photos</strong> in Step 2 to compare unnamed faces across your album, inspect side-by-side face crops, and click <strong>✓ Confirm &amp; Link to PAF</strong> to save the tag and connect them to your PAF/GEDCOM tree.'
+      q: 'How does Match faces recognize relatives across photos?',
+      a: 'Whenever you tag a face in <strong>Open Face Studio</strong> or on a single-person portrait, the app learns that relative locally in your browser. Click <strong>Match faces</strong> in the top bar during <strong>2 Organize &amp; Tag</strong> to compare unnamed faces across your album, review crops side by side, and confirm each match.'
     },
     {
-      q: 'How do I add new photos straight to someone in my PAF / GEDCOM tree?',
-      a: 'Go to <strong>Step 2: Identify, Re-Link &amp; Tag</strong> and click the <strong>People / Tree</strong> view tab (top right of the table). Search or scroll to the relative you want, then click <strong>➕ Add Photo from Computer</strong> (to pick picture files from your PC) or <strong>🔗 Link Existing Photo</strong> (to pick a photo already open in this app). It links that photo directly to their PAF record!'
+      q: 'How do Cloud storage, NAS indexing, and Consolidate unique photos work?',
+      a: 'When you connect Google Drive, Google Photos, OneDrive, or a NAS folder in <strong>1 Gather</strong>, the app builds a lightweight index without copying all files onto your hard drive. From there, <strong>Consolidate unique photos</strong> lets you copy or move only unique images to Google Drive or your NAS while automatically skipping duplicate copies.'
     },
     {
       q: 'If I tag someone on a photo first, does it connect to my PAF / GEDCOM tree?',
-      a: 'Yes! When a <code>.ged</code> file is loaded, typing a relative\'s name in the right panel under <strong>Tag an Individual</strong> shows matching PAF tree suggestions you can click to link immediately, and tagging a face in <strong>Blow Up &amp; Tag Faces</strong> or confirming a match in <strong>🧠 Match Faces Across Photos</strong> also auto-links matching PAF records. Linked people display a green <code>🌳 PAF</code> badge.'
+      a: 'Yes. When a <code>.ged</code> file is loaded, typing a relative\'s name in the right-hand Inspector suggests matching records from your family tree so you can link them in one click. Linked records show a <strong>PAF</strong> indicator in the Ledger and Inspector.'
     },
     {
-      q: 'Will I lose my PAF file or FamilySearch progress when I close the browser?',
-      a: 'No! Both your loaded <code>.ged</code> tree and the list of people you already synced to FamilySearch Beta are saved automatically on your computer. Next time you open the app and go to <strong>Step 4: Save &amp; Share</strong>, click <strong>▶ Pick Up Where I Left Off</strong> to continue with the next unsynced person.'
+      q: 'Will I lose my family tree or FamilySearch progress if I close the browser?',
+      a: 'No. Your imported <code>.ged</code> tree, indexed library metadata, and FamilySearch sync progress are saved automatically on your device. Next time you open <strong>4 Save &amp; Share</strong>, click <strong>Pick up where I left off</strong> to continue with the next unsynced person.'
     },
     {
-      q: 'What if someone in my photo is not on FamilySearch yet (like an in-law)?',
-      a: 'In Step 2\'s right panel under <em>Relatives in print</em>, click the blue <strong>+ Add to FS</strong> pill next to their name (or click <strong>+ Create on FamilySearch</strong> inside Face Tagger or Search Tree). You can create their record AND choose how they connect to someone already in the photo (Spouse, Child, Parent, or Sibling) in one step.'
+      q: 'Will Photo Lab edits overwrite my original picture files?',
+      a: 'Never. Photo Lab edits are non-destructive inside the browser. You can click <strong>Undo</strong> or <strong>Reset</strong> at any time, and your original files on disk or in the cloud are never altered.'
     },
     {
-      q: 'Will Photo Lab edits ruin or overwrite my original picture files?',
-      a: 'Never. Photo Lab works non-destructively in the browser. You can click <strong>Undo</strong> or <strong>Reset</strong> at any time, and your original file on your hard drive is never modified.'
-    },
-    {
-      q: 'How do I switch between practice Demo photos and my real family photos?',
-      a: 'In Step 1 (or the top bar), click the red <strong>✕ Clear Current Photos</strong> button (or <strong>Clear Demo</strong>) to start clean, then pick photos or scan your folder. Want to practice again later? Click <strong>↺ Load Practice Demo Photos</strong> anytime.'
+      q: 'How do I switch between the sample archive and my own family photos?',
+      a: 'In <strong>1 Gather</strong> (or under <strong>Cloud &amp; sample controls</strong> in the left sidebar), click <strong>Clear current photos</strong> (or <strong>Clear sample photos</strong>) to start fresh, then pick your own files or scan a folder. You can click <strong>Load sample photos</strong> or <strong>Reload Demo</strong> anytime to bring back the practice album.'
     }
   ];
 
   let currentStep = 0;
   let activeTab = 'tour'; // 'tour' | 'faq'
-  let isDocked = false;
   let appBridge = null;
 
   function highlightElement(selector) {
@@ -192,7 +187,7 @@
       if (!el) return;
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       el.classList.add('tutorial-highlight');
-      setTimeout(() => el.classList.remove('tutorial-highlight'), 3500);
+      setTimeout(() => el.classList.remove('tutorial-highlight'), 3200);
     } catch (e) {
       console.warn('Could not highlight:', selector, e);
     }
@@ -206,7 +201,7 @@
       .tutorial-overlay {
         position: fixed;
         inset: 0;
-        background: rgba(15, 23, 42, 0.56);
+        background: rgba(20, 21, 24, 0.54);
         backdrop-filter: blur(2px);
         z-index: 10000;
         display: flex;
@@ -215,7 +210,7 @@
         padding: 18px;
         opacity: 0;
         visibility: hidden;
-        transition: opacity 180ms ease, visibility 180ms ease;
+        transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), visibility 160ms cubic-bezier(0.22, 1, 0.36, 1);
       }
       .tutorial-overlay.active {
         opacity: 1;
@@ -223,69 +218,267 @@
       }
       .tutorial-modal {
         background: #ffffff;
-        border: 2px solid #93c5fd;
-        border-radius: 16px;
-        box-shadow: 0 24px 60px rgba(15, 23, 42, 0.38);
-        max-width: 720px;
+        border: 1px solid #e2e2e8;
+        border-radius: 14px;
+        box-shadow: 0 24px 60px rgba(20, 21, 24, 0.24);
+        max-width: 740px;
         width: 100%;
         max-height: 92vh;
         display: flex;
         flex-direction: column;
         overflow: hidden;
-        font-family: inherit;
-        color: #0f172a;
+        font-family: var(--font, "Plus Jakarta Sans", system-ui, sans-serif);
+        font-variant-numeric: tabular-nums;
+        color: #141518;
+      }
+      .tutorial-header {
+        padding: 16px 20px 14px;
+        border-bottom: 1px solid #e2e2e8;
+        background: #f7f7f9;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .tutorial-header-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .tutorial-title-box {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+      }
+      .tutorial-icon {
+        width: 34px;
+        height: 34px;
+        border-radius: 7px;
+        background: #1b5e4a;
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--display, "Newsreader", Georgia, serif);
+        font-size: 15px;
+        font-weight: 600;
+        flex-shrink: 0;
+      }
+      .tutorial-title {
+        margin: 0;
+        font-family: var(--display, "Newsreader", Georgia, serif);
+        font-size: 21px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+        color: #141518;
+      }
+      .tutorial-subtitle {
+        margin: 2px 0 0;
+        font-size: 13.5px;
+        color: #52545d;
+      }
+      .tutorial-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .tutorial-btn {
+        background: #ffffff;
+        border: 1px solid #c7c9d1;
+        border-radius: 6px;
+        padding: 6px 12px;
+        height: 34px;
+        cursor: pointer;
+        font-size: 13.5px;
+        font-weight: 500;
+        color: #141518;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        white-space: nowrap;
+        transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .tutorial-btn:hover {
+        background: #f1f1f4;
+        border-color: #9ea2ae;
+      }
+      .tutorial-btn.primary {
+        background: #1b5e4a;
+        border-color: #1b5e4a;
+        color: #ffffff;
+        font-weight: 600;
+      }
+      .tutorial-btn.primary:hover {
+        background: #144838;
+        border-color: #144838;
+      }
+      .tutorial-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+        pointer-events: none;
+      }
+      .tutorial-tabs {
+        display: inline-flex;
+        align-self: flex-start;
+        padding: 3px;
+        border-radius: 8px;
+        background: #ebebf0;
+        border: 1px solid #e2e2e8;
+        gap: 3px;
+      }
+      .tutorial-tab-btn {
+        background: transparent;
+        border: 0;
+        padding: 6px 13px;
+        border-radius: 6px;
+        font-size: 13.5px;
+        font-weight: 500;
+        color: #52545d;
+        cursor: pointer;
+        transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .tutorial-tab-btn:hover {
+        color: #141518;
+      }
+      .tutorial-tab-btn.active {
+        background: #ffffff;
+        color: #141518;
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(20, 21, 24, 0.08);
+      }
+      .tutorial-body {
+        padding: 18px 22px 20px;
+        overflow-y: auto;
+        flex: 1;
       }
       .tutorial-roadmap {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 6px;
+        gap: 4px;
+        padding: 4px;
+        background: #f7f7f9;
+        border: 1px solid #e2e2e8;
+        border-radius: 10px;
         margin-bottom: 14px;
       }
       .tutorial-road-step {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 7px 9px;
-        border-radius: 8px;
-        background: #f1f5f9;
-        border: 1.5px solid #cbd5e1;
-        font-size: 12.5px;
-        font-weight: 700;
-        color: #334155;
+        gap: 7px;
+        padding: 6px 8px;
+        border-radius: 7px;
+        border: 1px solid transparent;
+        background: transparent;
+        font-size: 13px;
+        font-weight: 500;
+        color: #52545d;
+        cursor: pointer;
+        text-align: left;
+        min-width: 0;
+        transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .tutorial-road-step:hover {
+        background: rgba(255, 255, 255, 0.72);
+        color: #141518;
       }
       .tutorial-road-step.is-done {
-        background: #dcfce7;
-        border-color: #86efac;
-        color: #166534;
+        color: #1b5e4a;
       }
       .tutorial-road-step.is-active {
-        background: #1d4ed8;
-        border-color: #1e40af;
-        color: #ffffff;
+        background: #ffffff;
+        border-color: #e2e2e8;
+        color: #141518;
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(20, 21, 24, 0.08);
       }
       .tutorial-road-num {
-        width: 22px;
-        height: 22px;
+        width: 20px;
+        height: 20px;
         border-radius: 999px;
-        background: rgba(255,255,255,0.85);
-        color: #0f172a;
+        border: 1px solid #c7c9d1;
+        color: #52545d;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         font-size: 12px;
-        font-weight: 800;
+        font-weight: 600;
         flex-shrink: 0;
       }
+      .tutorial-road-step.is-done .tutorial-road-num {
+        border-color: #b7d7cb;
+        background: #eaf4f0;
+        color: #1b5e4a;
+      }
       .tutorial-road-step.is-active .tutorial-road-num {
-        background: #ffffff;
-        color: #1d4ed8;
+        background: #1b5e4a;
+        border-color: #1b5e4a;
+        color: #ffffff;
+      }
+      .tutorial-road-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .step-progress-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+        padding-bottom: 8px;
+        border-bottom: 1px solid #ededf1;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .step-badge {
+        font-size: 13px;
+        font-weight: 600;
+        color: #1b5e4a;
+      }
+      .step-dots {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+      }
+      .step-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #d1d3dc;
+        cursor: pointer;
+        border: 0;
+        padding: 0;
+        transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .step-dot.active {
+        background: #1b5e4a;
+        transform: scale(1.25);
+      }
+      .step-dot.done {
+        background: #84b8a6;
+      }
+      .step-title {
+        font-family: var(--display, "Newsreader", Georgia, serif);
+        font-size: 22px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+        margin: 0 0 6px 0;
+        color: #141518;
+        line-height: 1.25;
+      }
+      .step-desc {
+        font-size: 14.5px;
+        line-height: 1.55;
+        color: #3c3e47;
+        margin: 0 0 12px 0;
       }
       .step-screenshot {
         margin: 12px 0 14px;
-        border: 2px solid #93c5fd;
-        border-radius: 12px;
+        border: 1px solid #e2e2e8;
+        border-radius: 10px;
         overflow: hidden;
-        background: #f8fafc;
+        background: #f1f1f4;
       }
       .step-screenshot img {
         display: block;
@@ -296,36 +489,83 @@
         cursor: zoom-in;
       }
       .step-screenshot figcaption {
-        padding: 8px 12px;
+        padding: 9px 12px;
         font-size: 13px;
-        color: #1e293b;
-        background: #eff6ff;
-        border-top: 1px solid #bfdbfe;
+        color: #3c3e47;
+        background: #f7f7f9;
+        border-top: 1px solid #e2e2e8;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
         flex-wrap: wrap;
       }
-      .btn-enlarge-shot {
-        background: #1d4ed8;
-        color: #ffffff;
-        border: 1px solid #1e40af;
-        border-radius: 6px;
-        padding: 4px 10px;
-        font-size: 12.5px;
-        font-weight: 700;
-        cursor: pointer;
-        white-space: nowrap;
+      .step-bullets {
+        background: #f7f7f9;
+        border: 1px solid #e2e2e8;
+        border-radius: 8px;
+        padding: 12px 16px;
+        margin-bottom: 12px;
       }
-      .btn-enlarge-shot:hover {
-        background: #1e40af;
+      .step-bullets ul {
+        margin: 0;
+        padding-left: 18px;
+      }
+      .step-bullets li {
+        font-size: 14px;
+        line-height: 1.55;
+        color: #141518;
+        margin-bottom: 6px;
+      }
+      .step-bullets li:last-child {
+        margin-bottom: 0;
+      }
+      .step-action-card {
+        background: #eaf4f0;
+        border: 1px solid #b7d7cb;
+        border-radius: 8px;
+        padding: 11px 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+        flex-wrap: wrap;
+      }
+      .step-action-desc {
+        font-size: 13.5px;
+        color: #141518;
+      }
+      .step-tip {
+        padding: 10px 14px;
+        border-radius: 8px;
+        background: #fef8ea;
+        border: 1px solid #ebd7a7;
+        color: #5c3a06;
+        font-size: 13.5px;
+        line-height: 1.5;
+      }
+      .tutorial-footer {
+        padding: 12px 20px;
+        border-top: 1px solid #e2e2e8;
+        background: #f7f7f9;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .tutorial-footer-left,
+      .tutorial-footer-right {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
       }
       .tutorial-lightbox {
         position: fixed;
         inset: 0;
         z-index: 100025;
-        background: rgba(15, 23, 42, 0.88);
+        background: rgba(17, 18, 20, 0.9);
         display: none;
         flex-direction: column;
         align-items: center;
@@ -341,7 +581,7 @@
         max-height: 82vh;
         object-fit: contain;
         border-radius: 10px;
-        border: 2px solid #93c5fd;
+        border: 1px solid rgba(255, 255, 255, 0.22);
         box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
         background: #ffffff;
       }
@@ -350,298 +590,33 @@
         align-items: center;
         justify-content: space-between;
         gap: 16px;
-        max-width: 95vw;
         width: 100%;
-        max-width: 1120px;
-        color: #ffffff;
-        font-size: 15px;
-        font-weight: 600;
-      }
-      .tutorial-header {
-        padding: 16px 22px 12px;
-        border-bottom: 1.5px solid #cbd5e1;
-        background: #f1f5f9;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      .tutorial-header-top {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-      }
-      .tutorial-title-box {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-      }
-      .tutorial-icon {
-        width: 38px;
-        height: 38px;
-        border-radius: 9px;
-        background: #1d4ed8;
-        color: #ffffff;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 17px;
-        font-weight: 800;
-        flex-shrink: 0;
-      }
-      .tutorial-title {
-        margin: 0;
-        font-size: 19px;
-        font-weight: 700;
-        color: #0f172a;
-      }
-      .tutorial-subtitle {
-        margin: 2px 0 0;
-        font-size: 13.5px;
-        color: #334155;
-      }
-      .tutorial-header-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .tutorial-btn-icon {
-        background: #e2e8f0;
-        border: 1.5px solid #64748b;
-        border-radius: 8px;
-        padding: 7px 13px;
-        cursor: pointer;
-        font-size: 13.5px;
-        font-weight: 700;
-        color: #0f172a;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        transition: all 120ms ease;
-      }
-      .tutorial-btn-icon:hover {
-        background: #cbd5e1;
-        border-color: #1e293b;
-      }
-      #tutorial-btn-close,
-      #docked-close,
-      #tutorial-lightbox-close {
-        background: #dc2626 !important;
-        color: #ffffff !important;
-        border: 2px solid #991b1b !important;
-        font-weight: 800 !important;
-        border-radius: 8px !important;
-        box-shadow: 0 2px 6px rgba(185, 28, 28, 0.35) !important;
-        cursor: pointer !important;
-      }
-      #tutorial-btn-close,
-      #tutorial-lightbox-close {
-        padding: 8px 15px !important;
-        font-size: 14px !important;
-      }
-      #docked-close {
-        padding: 4px 10px !important;
-        font-size: 13px !important;
-      }
-      #tutorial-btn-close:hover,
-      #docked-close:hover,
-      #tutorial-lightbox-close:hover {
-        background: #b91c1c !important;
-        border-color: #7f1d1d !important;
-      }
-      .tutorial-tabs {
-        display: flex;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .tutorial-tab-btn {
-        background: #e2e8f0;
-        border: 1.5px solid #cbd5e1;
-        padding: 7px 15px;
-        border-radius: 8px;
+        max-width: min(95vw, 1120px);
+        color: #f3f4f6;
         font-size: 14px;
-        font-weight: 700;
-        color: #334155;
-        cursor: pointer;
-        transition: all 120ms ease;
-      }
-      .tutorial-tab-btn.active {
-        background: #1d4ed8;
-        color: #ffffff;
-        border-color: #1e40af;
-      }
-      .tutorial-body {
-        padding: 20px 24px;
-        overflow-y: auto;
-        flex: 1;
-      }
-      .step-progress-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        margin-bottom: 12px;
-        padding-bottom: 10px;
-        border-bottom: 1px solid #e2e8f0;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-      .step-badge {
-        font-size: 12.5px;
-        font-weight: 800;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        background: #dbeafe;
-        color: #1e40af;
-        padding: 5px 12px;
-        border-radius: 9999px;
-      }
-      .step-dots {
-        display: flex;
-        gap: 8px;
-        align-items: center;
-      }
-      .step-dot {
-        width: 13px;
-        height: 13px;
-        border-radius: 50%;
-        background: #cbd5e1;
-        cursor: pointer;
-        border: 1.5px solid #94a3b8;
-        transition: all 150ms ease;
-      }
-      .step-dot.active {
-        background: #1d4ed8;
-        border-color: #1e40af;
-        transform: scale(1.25);
-      }
-      .step-dot.done {
-        background: #16a34a;
-        border-color: #15803d;
-      }
-      .step-title {
-        font-size: 21px;
-        font-weight: 700;
-        margin: 0 0 8px 0;
-        color: #0f172a;
-        line-height: 1.25;
-      }
-      .step-desc {
-        font-size: 15.5px;
-        line-height: 1.6;
-        color: #1e293b;
-        margin: 0 0 12px 0;
-      }
-      .step-bullets {
-        background: #f8fafc;
-        border: 1.5px solid #cbd5e1;
-        border-radius: 10px;
-        padding: 14px 18px;
-        margin-bottom: 14px;
-      }
-      .step-bullets ul {
-        margin: 0;
-        padding-left: 20px;
-      }
-      .step-bullets li {
-        font-size: 14.5px;
-        line-height: 1.6;
-        color: #0f172a;
-        margin-bottom: 8px;
-      }
-      .step-bullets li:last-child {
-        margin-bottom: 0;
-      }
-      .step-action-card {
-        background: #eff6ff;
-        border: 1.5px solid #93c5fd;
-        border-radius: 10px;
-        padding: 12px 16px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 14px;
-        margin-bottom: 14px;
-        flex-wrap: wrap;
-      }
-      .step-action-desc {
-        font-size: 14.5px;
-        color: #0f172a;
-      }
-      .step-action-btn {
-        background: #15803d;
-        color: #ffffff;
-        border: 1.5px solid #166534;
-        padding: 9px 16px;
-        border-radius: 8px;
-        font-size: 14.5px;
-        font-weight: 700;
-        cursor: pointer;
-        white-space: nowrap;
-        transition: background 120ms ease;
-      }
-      .step-action-btn:hover {
-        background: #166534;
-      }
-      .step-action-btn.primary-nav {
-        background: #1d4ed8;
-        border-color: #1e40af;
-      }
-      .step-action-btn.primary-nav:hover {
-        background: #1e40af;
-      }
-      .step-tip {
-        display: flex;
-        align-items: flex-start;
-        gap: 10px;
-        padding: 12px 15px;
-        border-radius: 10px;
-        background: #fefce8;
-        border: 1.5px solid #fde047;
-        color: #713f12;
-        font-size: 14px;
-        line-height: 1.55;
-      }
-      .tutorial-footer {
-        padding: 14px 22px;
-        border-top: 1.5px solid #cbd5e1;
-        background: #f1f5f9;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        flex-wrap: wrap;
-      }
-      .tutorial-footer-left,
-      .tutorial-footer-right {
-        display: flex;
-        gap: 10px;
-        flex-wrap: wrap;
+        font-weight: 500;
       }
       .faq-list {
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: 10px;
       }
       .faq-item {
-        background: #f8fafc;
-        border: 1.5px solid #cbd5e1;
-        border-radius: 10px;
-        padding: 15px 18px;
+        background: #f7f7f9;
+        border: 1px solid #e2e2e8;
+        border-radius: 8px;
+        padding: 14px 16px;
       }
       .faq-q {
-        font-size: 16px;
-        font-weight: 700;
-        color: #0f172a;
+        font-size: 15px;
+        font-weight: 600;
+        color: #141518;
         margin: 0 0 6px 0;
-        display: flex;
-        align-items: center;
-        gap: 8px;
       }
       .faq-a {
-        font-size: 14.5px;
-        color: #1e293b;
-        line-height: 1.6;
+        font-size: 14px;
+        color: #3c3e47;
+        line-height: 1.55;
         margin: 0;
       }
       /* Floating Docked Assistant */
@@ -650,24 +625,24 @@
         bottom: 24px;
         right: 24px;
         z-index: 9999;
-        width: 410px;
+        width: 390px;
         max-width: calc(100vw - 32px);
         background: #ffffff;
-        border: 2.5px solid #1d4ed8;
-        border-radius: 14px;
-        box-shadow: 0 18px 46px rgba(15, 23, 42, 0.35);
-        padding: 16px;
+        border: 1px solid #b7d7cb;
+        border-radius: 12px;
+        box-shadow: 0 18px 42px rgba(20, 21, 24, 0.22);
+        padding: 15px;
         display: none;
         flex-direction: column;
         gap: 10px;
-        font-family: inherit;
-        animation: tutorialSlideUp 200ms ease;
+        font-family: var(--font, "Plus Jakarta Sans", system-ui, sans-serif);
+        animation: tutorialSlideUp 180ms cubic-bezier(0.22, 1, 0.36, 1);
       }
       .tutorial-docked.active {
         display: flex;
       }
       @keyframes tutorialSlideUp {
-        from { transform: translateY(20px); opacity: 0; }
+        from { transform: translateY(16px); opacity: 0; }
         to { transform: translateY(0); opacity: 1; }
       }
       .docked-header {
@@ -677,72 +652,39 @@
         gap: 8px;
       }
       .docked-badge {
-        font-size: 12px;
-        font-weight: 800;
-        color: #1e40af;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
+        font-size: 13px;
+        font-weight: 600;
+        color: #1b5e4a;
       }
       .docked-actions {
         display: flex;
         gap: 6px;
         align-items: center;
       }
-      .docked-btn {
-        background: #e2e8f0;
-        border: 1px solid #64748b;
-        color: #0f172a;
-        cursor: pointer;
-        padding: 4px 10px;
-        border-radius: 6px;
-        font-size: 12.5px;
-        font-weight: 700;
-      }
-      .docked-btn:hover {
-        background: #cbd5e1;
-      }
       .docked-title {
-        font-size: 16px;
-        font-weight: 700;
+        font-family: var(--display, "Newsreader", Georgia, serif);
+        font-size: 18px;
+        font-weight: 500;
         margin: 0;
-        color: #0f172a;
+        color: #141518;
       }
       .docked-desc {
-        font-size: 14px;
-        color: #334155;
-        line-height: 1.5;
+        font-size: 13.5px;
+        color: #52545d;
+        line-height: 1.45;
         margin: 0;
-      }
-      .docked-action-btn {
-        background: #15803d;
-        color: #ffffff;
-        border: 1.5px solid #166534;
-        padding: 9px 14px;
-        border-radius: 8px;
-        font-size: 14px;
-        font-weight: 700;
-        cursor: pointer;
-        text-align: center;
-      }
-      .docked-action-btn:hover {
-        background: #166534;
       }
       .docked-nav-row {
         display: flex;
         justify-content: space-between;
         align-items: center;
         padding-top: 8px;
-        border-top: 1px solid #e2e8f0;
+        border-top: 1px solid #ededf1;
       }
       .tutorial-highlight {
-        outline: 3px solid #1d4ed8 !important;
+        outline: 2.5px solid #1b5e4a !important;
         outline-offset: 3px !important;
-        box-shadow: 0 0 24px rgba(29, 78, 216, 0.5) !important;
-        animation: tutorialPulse 1.8s infinite alternate !important;
-      }
-      @keyframes tutorialPulse {
-        from { outline-color: #1d4ed8; box-shadow: 0 0 16px rgba(29, 78, 216, 0.4); }
-        to { outline-color: #16a34a; box-shadow: 0 0 28px rgba(22, 163, 74, 0.6); }
+        box-shadow: 0 0 20px rgba(27, 94, 74, 0.28) !important;
       }
       @media (max-width: 640px) {
         .tutorial-modal {
@@ -759,12 +701,10 @@
           padding: 14px;
         }
         .tutorial-title {
-          font-size: 17px;
+          font-size: 18px;
         }
         .tutorial-footer {
           padding: 10px 14px;
-          flex-direction: column;
-          align-items: stretch;
         }
         .tutorial-footer-left,
         .tutorial-footer-right {
@@ -780,6 +720,12 @@
           padding: 12px;
         }
       }
+      @media (prefers-reduced-motion: reduce) {
+        .tutorial-overlay, .tutorial-btn, .tutorial-tab-btn, .tutorial-road-step, .step-dot, .tutorial-docked {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
     `;
     document.head.appendChild(style);
   }
@@ -793,7 +739,7 @@
       lb.innerHTML = `
         <div class="tutorial-lightbox-bar">
           <span id="tutorial-lightbox-caption"></span>
-          <button type="button" id="tutorial-lightbox-close">✕ Close Picture</button>
+          <button type="button" class="tutorial-btn" id="tutorial-lightbox-close">Close</button>
         </div>
         <img id="tutorial-lightbox-img" src="" alt="">
       `;
@@ -816,12 +762,10 @@
     if (activeTab === 'faq') {
       body.innerHTML = `
         <div class="faq-list">
-          <div style="margin-bottom:4px;">
-            <p style="font-size:15px;color:#1e293b;margin:0 0 8px;font-weight:600;">Plain-English answers to common questions:</p>
-          </div>
+          <p style="font-size:14px;color:#52545d;margin:0 0 4px;">Plain-English answers to common questions:</p>
           ${FAQS.map((item) => `
             <div class="faq-item">
-              <h4 class="faq-q"><span>❓</span> ${item.q}</h4>
+              <h4 class="faq-q">${item.q}</h4>
               <p class="faq-a">${item.a}</p>
             </div>
           `).join('')}
@@ -832,12 +776,12 @@
 
     const s = STEPS[currentStep];
     body.innerHTML = `
-      <div class="tutorial-roadmap" aria-label="4-step workflow overview">
+      <div class="tutorial-roadmap" aria-label="Workflow overview">
         ${ROADMAP.map((r) => `
-          <div class="tutorial-road-step ${r.num === s.stageNum ? 'is-active' : (r.num < s.stageNum ? 'is-done' : '')}">
+          <button type="button" class="tutorial-road-step ${r.num === s.stageNum ? 'is-active' : (r.num < s.stageNum ? 'is-done' : '')}" data-roadmap-step="${r.firstStepIdx}">
             <span class="tutorial-road-num">${r.num}</span>
-            <span>${r.label}</span>
-          </div>
+            <span class="tutorial-road-label">${r.label}</span>
+          </button>
         `).join('')}
       </div>
 
@@ -845,7 +789,7 @@
         <span class="step-badge">${s.badge}</span>
         <div class="step-dots">
           ${STEPS.map((_, i) => `
-            <div class="step-dot ${i === currentStep ? 'active' : (i < currentStep ? 'done' : '')}" data-step="${i}" title="${STEPS[i].shortTitle}"></div>
+            <button type="button" class="step-dot ${i === currentStep ? 'active' : (i < currentStep ? 'done' : '')}" data-step="${i}" title="${STEPS[i].shortTitle}" aria-label="${STEPS[i].shortTitle}"></button>
           `).join('')}
         </div>
       </div>
@@ -858,7 +802,7 @@
           <img src="${s.screenshot}" alt="${s.title}">
           <figcaption>
             <span>${s.screenshotCaption || s.title}</span>
-            <button type="button" class="btn-enlarge-shot" id="btn-enlarge-shot">🔍 Enlarge Picture</button>
+            <button type="button" class="tutorial-btn primary" id="btn-enlarge-shot" style="height:28px;padding:0 10px;font-size:13px;">Enlarge picture</button>
           </figcaption>
         </figure>
       ` : ''}
@@ -871,16 +815,15 @@
 
       <div class="step-action-card">
         <div class="step-action-desc">
-          <strong>Try it yourself:</strong> Jump straight to this screen while keeping this guide handy in the corner.
+          <strong>Try it now:</strong> Open this screen while keeping the guide docked in the corner.
         </div>
-        <button class="step-action-btn" type="button" id="btn-run-step-action">
+        <button class="tutorial-btn primary" type="button" id="btn-run-step-action">
           ${s.actionText}
         </button>
       </div>
 
       <div class="step-tip">
-        <span style="font-size:18px;">💡</span>
-        <div>${s.tip}</div>
+        <strong>Note:</strong> ${s.tip}
       </div>
     `;
 
@@ -897,6 +840,13 @@
       figEl.onclick = () => openScreenshotLightbox(s.screenshot, s.screenshotCaption || s.title);
     }
 
+    body.querySelectorAll('[data-roadmap-step]').forEach((btn) => {
+      btn.onclick = () => {
+        const idx = parseInt(btn.getAttribute('data-roadmap-step'), 10);
+        goToStep(idx);
+      };
+    });
+
     body.querySelectorAll('.step-dot').forEach((dot) => {
       dot.onclick = () => {
         const stepNum = parseInt(dot.getAttribute('data-step'), 10);
@@ -908,10 +858,9 @@
     const nextBtn = document.getElementById('tutorial-btn-next');
     if (prevBtn) {
       prevBtn.disabled = currentStep === 0;
-      prevBtn.style.opacity = currentStep === 0 ? '0.45' : '1';
     }
     if (nextBtn) {
-      nextBtn.textContent = currentStep === STEPS.length - 1 ? 'Finish Guide ✓' : 'Next Lesson →';
+      nextBtn.textContent = currentStep === STEPS.length - 1 ? 'Finish guide' : 'Next lesson →';
     }
   }
 
@@ -922,19 +871,19 @@
 
     docked.innerHTML = `
       <div class="docked-header">
-        <span class="docked-badge">Lesson ${s.step} of ${STEPS.length} • ${s.shortTitle}</span>
+        <span class="docked-badge">Lesson ${s.step} of ${STEPS.length} · ${s.shortTitle}</span>
         <div class="docked-actions">
-          <button class="docked-btn" id="docked-expand" title="Return to large guide with pictures">⤢ Big Guide</button>
-          <button class="docked-btn" id="docked-close" title="Close guide">✕ Close</button>
+          <button type="button" class="tutorial-btn" id="docked-expand" style="height:28px;padding:0 9px;font-size:12.5px;" title="Return to full guide">Expand</button>
+          <button type="button" class="tutorial-btn" id="docked-close" style="height:28px;padding:0 9px;font-size:12.5px;" title="Close guide">Close</button>
         </div>
       </div>
       <h4 class="docked-title">${s.title}</h4>
       <p class="docked-desc">${s.desc.replace(/<[^>]+>/g, '')}</p>
-      <button class="docked-action-btn" id="docked-action">${s.actionText}</button>
+      <button type="button" class="tutorial-btn primary" id="docked-action" style="width:100%;">${s.actionText}</button>
       <div class="docked-nav-row">
-        <button class="tutorial-btn-icon" id="docked-prev" ${currentStep === 0 ? 'disabled style="opacity:0.45"' : ''}>← Back</button>
-        <span style="font-size:13px;font-weight:700;color:#334155;">${currentStep + 1} of ${STEPS.length}</span>
-        <button class="tutorial-btn-icon" id="docked-next">${currentStep === STEPS.length - 1 ? 'Done ✓' : 'Next →'}</button>
+        <button type="button" class="tutorial-btn" id="docked-prev" style="height:30px;padding:0 10px;font-size:13px;" ${currentStep === 0 ? 'disabled' : ''}>← Back</button>
+        <span style="font-size:13px;font-weight:600;color:#52545d;">${currentStep + 1} of ${STEPS.length}</span>
+        <button type="button" class="tutorial-btn primary" id="docked-next" style="height:30px;padding:0 10px;font-size:13px;">${currentStep === STEPS.length - 1 ? 'Done' : 'Next →'}</button>
       </div>
     `;
 
@@ -962,7 +911,6 @@
     injectStyles();
     buildDOM();
     activeTab = tab;
-    isDocked = false;
 
     const overlay = document.getElementById('tutorial-overlay');
     const docked = document.getElementById('tutorial-docked-assistant');
@@ -989,7 +937,6 @@
   }
 
   function dockTutorial() {
-    isDocked = true;
     const overlay = document.getElementById('tutorial-overlay');
     const docked = document.getElementById('tutorial-docked-assistant');
     if (overlay) overlay.classList.remove('active');
@@ -1000,7 +947,6 @@
   }
 
   function expandTutorial() {
-    isDocked = false;
     openTutorial(activeTab);
   }
 
@@ -1017,23 +963,19 @@
             <div class="tutorial-title-box">
               <div class="tutorial-icon">FH</div>
               <div>
-                <h2 class="tutorial-title" id="tutorial-modal-title">Easy Step-by-Step Guide &amp; Help</h2>
-                <p class="tutorial-subtitle">Clear pictures and plain-English instructions for every step (1 → 2 → 3 → 4)</p>
+                <h2 class="tutorial-title" id="tutorial-modal-title">Workflow Guide &amp; Help</h2>
+                <p class="tutorial-subtitle">Clear screenshots and plain-English instructions for every step</p>
               </div>
             </div>
             <div class="tutorial-header-actions">
-              <button class="tutorial-btn-icon" id="tutorial-btn-dock" title="Shrink to corner so you can practice on the screen">
-                <span>⤢ Dock to Corner</span>
-              </button>
-              <button class="tutorial-btn-icon" id="tutorial-btn-close" title="Close guide">
-                <span>✕ Close</span>
-              </button>
+              <button class="tutorial-btn" id="tutorial-btn-dock" title="Shrink to corner so you can practice on the screen">Dock to corner</button>
+              <button class="tutorial-btn" id="tutorial-btn-close" title="Close guide">Close</button>
             </div>
           </div>
 
           <div class="tutorial-tabs">
-            <button class="tutorial-tab-btn active" id="tab-btn-tour" type="button">📖 Picture Walkthrough (6 Lessons)</button>
-            <button class="tutorial-tab-btn" id="tab-btn-faq" type="button">❓ Common Questions &amp; Answers</button>
+            <button class="tutorial-tab-btn active" id="tab-btn-tour" type="button">Picture walkthrough (6 lessons)</button>
+            <button class="tutorial-tab-btn" id="tab-btn-faq" type="button">Questions &amp; answers</button>
           </div>
         </div>
 
@@ -1041,11 +983,11 @@
 
         <div class="tutorial-footer" id="tutorial-modal-footer">
           <div class="tutorial-footer-left">
-            <button class="tutorial-btn-icon" id="tutorial-btn-prev" type="button">← Previous Lesson</button>
+            <button class="tutorial-btn" id="tutorial-btn-prev" type="button">← Previous lesson</button>
           </div>
           <div class="tutorial-footer-right">
-            <button class="tutorial-btn-icon" id="tutorial-btn-dock-footer" type="button">⤢ Try on Screen</button>
-            <button class="step-action-btn primary-nav" id="tutorial-btn-next" type="button">Next Lesson →</button>
+            <button class="tutorial-btn" id="tutorial-btn-dock-footer" type="button">Try on screen</button>
+            <button class="tutorial-btn primary" id="tutorial-btn-next" type="button">Next lesson →</button>
           </div>
         </div>
       </div>
