@@ -8342,25 +8342,27 @@
                     }).join('');
 
                     const copyCountLbl = g.items.length - 1;
+                    const copyCountFormatted = copyCountLbl.toLocaleString();
+                    const copyWord = copyCountLbl === 1 ? 'Copy' : 'Copies';
                     return `
                       <div class="panel" style="margin-bottom:14px;border:1px solid var(--border);border-radius:8px;overflow:hidden;">
                         <div style="background:var(--raised);padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--border);">
                           <div style="min-width:0;">
                             <div style="font-size:14px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                               <span>#${(start + gIdx + 1).toLocaleString()} · ${esc(g.master.name)}</span>
-                              <span class="pill warn" style="font-size:11px;">${g.items.length} copies · ${g.confidence}% match</span>
+                              <span class="pill warn" style="font-size:11px;">${g.items.length.toLocaleString()} copies · ${g.confidence}% match</span>
                               ${g.scopeType === 'cross' && Array.isArray(g.sources) ? `<span class="pill info" style="font-size:11px;">🔀 ${esc(g.sources.map((s) => fmtSourceBadge(s)).join(' + '))}</span>` : ''}
                               ${g.wastedBytes > 0 ? `<span class="pill info" style="font-size:11px;">~${fmtBytes(g.wastedBytes)} extra</span>` : ''}
                             </div>
                             <div class="muted" style="font-size:12px;margin-top:2px;">${esc(g.reason)}</div>
                           </div>
                           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;padding:4px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border);" title="Check or uncheck all ${copyCountLbl} duplicate cop${copyCountLbl === 1 ? 'y' : 'ies'} in this group">
+                            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;padding:4px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border);" title="Check or uncheck all ${copyCountFormatted} duplicate ${copyWord.toLowerCase()} in this group">
                               <input type="checkbox" class="idx-dup-group-chk" data-group-key="${esc(g.key)}" style="width:15px;height:15px;cursor:pointer;accent-color:#2563eb;">
-                              <span>Select ${copyCountLbl} ${copyCountLbl === 1 ? 'copy' : 'copies'}</span>
+                              <span>Select ${copyCountFormatted} ${copyWord.toLowerCase()}</span>
                             </label>
-                            <button class="btn sm" type="button" data-move-idx-group="${gIdx}" title="Move duplicate copy/copies in this group to _Duplicates_Review / Trash">📁 Move Copy to Review</button>
-                            <button class="btn sm danger" type="button" data-del-idx-group="${gIdx}" title="Permanently delete duplicate copy/copies in this group from disk / Drive">🗑️ Delete Copy Permanently</button>
+                            <button class="btn sm" type="button" data-move-idx-group="${gIdx}" title="Move ${copyCountLbl === 1 ? 'the 1 duplicate copy' : `all ${copyCountFormatted} duplicate copies`} in this group to _Duplicates_Review / Trash (keeps ★ Master; ignores individual checkboxes)">📁 Move ${copyCountLbl === 1 ? '1 Copy' : `All ${copyCountFormatted} Copies`} to Review</button>
+                            <button class="btn sm danger" type="button" data-del-idx-group="${gIdx}" title="Permanently delete ${copyCountLbl === 1 ? 'the 1 duplicate copy' : `all ${copyCountFormatted} duplicate copies`} in this group from disk / Drive (keeps ★ Master; ignores individual checkboxes)">🗑️ Delete ${copyCountLbl === 1 ? '1 Copy' : `All ${copyCountFormatted} Copies`} Permanently</button>
                             <button class="btn sm" type="button" data-ignore-idx-dup="${esc(g.key)}" title="Hide this group from duplicate warnings">✓ Keep All (Not Duplicate)</button>
                           </div>
                         </div>
