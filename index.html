@@ -8252,6 +8252,7 @@
                       </div>
                     </div>` : '';
 
+                  const localThumbJobs = new Map();
                   const cardsHtml = pageGroups.map((g, gIdx) => {
                     const MAX_INLINE_COPIES = 12;
                     const isExpanded = expandedIdxDupGroups.has(g.key);
@@ -8264,6 +8265,7 @@
                       let isDrive = it.source === 'gdrive';
                       let isOneDrive = false;
                       let cloudId = '';
+                      let diskThumbKey = '';
                       if ((it.source === 'local' || it.source === 'nas') && it.rec && it.rec.fileObj) {
                         try {
                           thumbSrc = URL.createObjectURL(it.rec.fileObj);
@@ -8275,6 +8277,15 @@
                         isDrive = tInfo.isDrive;
                         isOneDrive = tInfo.isOneDrive;
                         cloudId = tInfo.cloudId;
+                      }
+                      if (!thumbSrc && (it.source === 'local' || it.source === 'nas') && it.rec) {
+                        const cachedUrl = getCachedLocalDiskThumbUrl(it.source, it.rec);
+                        if (cachedUrl) {
+                          thumbSrc = cachedUrl;
+                        } else if (getSilentDiskHandleForSource(it.source, it.rec)) {
+                          diskThumbKey = getLocalDiskThumbCacheKey(it.source, it.rec);
+                          localThumbJobs.set(diskThumbKey, { source: it.source, rec: it.rec });
+                        }
                       }
                       const zoomIdx = zoomMetaList.length;
                       zoomMetaList.push({
@@ -8304,14 +8315,16 @@
                               <span class="pill neu" style="font-size:10.5px;">${fmtSourceBadge(it.source)}</span>
                             </div>
                             <div data-idx-zoom="${zoomIdx}" style="height:140px;border-radius:6px;background:#0f172a;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;" title="Click to view full size">
-                              ${renderRecordThumbMedia({
-                                src: thumbSrc,
-                                isDrive,
-                                isOneDrive,
-                                cloudId,
-                                alt: it.name,
-                                fallbackLabel: fmtSourceName(it.source)
-                              })}
+                              ${diskThumbKey
+                                ? renderDiskThumbPlaceholder(diskThumbKey, it.name)
+                                : renderRecordThumbMedia({
+                                    src: thumbSrc,
+                                    isDrive,
+                                    isOneDrive,
+                                    cloudId,
+                                    alt: it.name,
+                                    fallbackLabel: fmtSourceName(it.source)
+                                  })}
                             </div>
                             <div style="min-width:0;">
                               <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(it.name)}">${esc(it.name)}</div>
@@ -8581,6 +8594,9 @@
 
                   if (typeof attachDriveThumbAutoRefresh === 'function') {
                     attachDriveThumbAutoRefresh(resultsEl, bannerEl);
+                  }
+                  if (localThumbJobs.size > 0) {
+                    hydrateLocalDiskThumbs(resultsEl, localThumbJobs);
                   }
                 };
 
@@ -8987,12 +9003,14 @@
                       </div>
                     </div>` : '';
 
+                  const localListThumbJobs = new Map();
                   const cardsHtml = pageItems.map((it, idx) => {
                     const isChecked = selectedIdxListKeys.has(it.recKey);
                     let thumbSrc = '';
                     let isDrive = it.source === 'gdrive';
                     let isOneDrive = false;
                     let cloudId = '';
+                    let diskThumbKey = '';
                     if ((it.source === 'local' || it.source === 'nas') && it.rec && it.rec.fileObj) {
                       try {
                         thumbSrc = URL.createObjectURL(it.rec.fileObj);
@@ -9004,6 +9022,15 @@
                       isDrive = tInfo.isDrive;
                       isOneDrive = tInfo.isOneDrive;
                       cloudId = tInfo.cloudId;
+                    }
+                    if (!thumbSrc && (it.source === 'local' || it.source === 'nas') && it.rec) {
+                      const cachedUrl = getCachedLocalDiskThumbUrl(it.source, it.rec);
+                      if (cachedUrl) {
+                        thumbSrc = cachedUrl;
+                      } else if (getSilentDiskHandleForSource(it.source, it.rec)) {
+                        diskThumbKey = getLocalDiskThumbCacheKey(it.source, it.rec);
+                        localListThumbJobs.set(diskThumbKey, { source: it.source, rec: it.rec });
+                      }
                     }
                     const zoomIdx = zoomMetaList.length;
                     zoomMetaList.push({
@@ -9023,14 +9050,16 @@
                             <span class="pill neu" style="font-size:10.5px;">${fmtSourceBadge(it.source)}</span>
                           </div>
                           <div data-idx-list-zoom="${zoomIdx}" style="height:136px;border-radius:6px;background:#0f172a;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;" title="Click to view full size">
-                            ${renderRecordThumbMedia({
-                              src: thumbSrc,
-                              isDrive,
-                              isOneDrive,
-                              cloudId,
-                              alt: it.name,
-                              fallbackLabel: fmtSourceName(it.source)
-                            })}
+                            ${diskThumbKey
+                              ? renderDiskThumbPlaceholder(diskThumbKey, it.name)
+                              : renderRecordThumbMedia({
+                                  src: thumbSrc,
+                                  isDrive,
+                                  isOneDrive,
+                                  cloudId,
+                                  alt: it.name,
+                                  fallbackLabel: fmtSourceName(it.source)
+                                })}
                           </div>
                           <div style="min-width:0;">
                             <div style="font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(it.name)}">${esc(it.name)}</div>
@@ -9170,6 +9199,9 @@
                   });
                   if (typeof attachDriveThumbAutoRefresh === 'function') {
                     attachDriveThumbAutoRefresh(resultsEl, bannerEl);
+                  }
+                  if (localListThumbJobs.size > 0) {
+                    hydrateLocalDiskThumbs(resultsEl, localListThumbJobs);
                   }
                   syncIdxListUi();
                 };
@@ -33757,6 +33789,117 @@
           imgEl.dispatchEvent(new CustomEvent('fhp-drive-thumb-failed', { bubbles: true }));
         } catch (_) {}
       };
+
+      const _localDiskThumbCache = new Map();
+      const _localDiskThumbPending = new Map();
+      const _localDiskThumbDirCache = new Map();
+      const MAX_LOCAL_DISK_THUMB_CACHE = 300;
+
+      function getLocalDiskThumbCacheKey(source, rec) {
+        const p = String((rec && (rec.webkitRelativePath || rec.path || rec.name)) || '').replace(/\\/g, '/').toLowerCase();
+        const sz = Number((rec && rec.size) || 0);
+        const lm = Number((rec && rec.lastModified) || 0);
+        return `${source}|${p}|${sz}|${lm}`;
+      }
+
+      function getCachedLocalDiskThumbUrl(source, rec) {
+        const key = getLocalDiskThumbCacheKey(source, rec);
+        const url = _localDiskThumbCache.get(key);
+        if (!url) return '';
+        _localDiskThumbCache.delete(key);
+        _localDiskThumbCache.set(key, url);
+        return url;
+      }
+
+      function setCachedLocalDiskThumbUrl(key, url) {
+        if (!key || !url) return;
+        if (_localDiskThumbCache.has(key)) {
+          _localDiskThumbCache.delete(key);
+        } else if (_localDiskThumbCache.size >= MAX_LOCAL_DISK_THUMB_CACHE) {
+          const oldestKey = _localDiskThumbCache.keys().next().value;
+          const oldestUrl = _localDiskThumbCache.get(oldestKey);
+          _localDiskThumbCache.delete(oldestKey);
+          if (oldestUrl) { try { URL.revokeObjectURL(oldestUrl); } catch (_) {} }
+        }
+        _localDiskThumbCache.set(key, url);
+      }
+
+      function getSilentDiskHandleForSource(source, rec) {
+        if (source === 'nas') {
+          const raw = String((rec && (rec.webkitRelativePath || rec.path)) || '').replace(/\\/g, '/');
+          const firstSeg = raw.split('/').filter(Boolean)[0] || '';
+          const key = firstSeg.toLowerCase();
+          return (key && _nasShareHandles && _nasShareHandles.get(key)) || _nasRootDirHandle || null;
+        }
+        if (source === 'local') {
+          return _writableLocalRootHandle || null;
+        }
+        return null;
+      }
+
+      function renderDiskThumbPlaceholder(diskThumbKey, altText) {
+        return `<img data-disk-thumb-key="${esc(diskThumbKey)}" alt="${esc(altText || '')}" style="display:none;max-width:100%;max-height:100%;object-fit:contain;"><div style="display:flex;width:100%;height:100%;align-items:center;justify-content:center;color:#94a3b8;font-size:12px;padding:8px;text-align:center;">Loading preview…</div>`;
+      }
+
+      async function resolveLocalDiskThumbUrl(source, rec) {
+        const key = getLocalDiskThumbCacheKey(source, rec);
+        const cached = _localDiskThumbCache.get(key);
+        if (cached) return cached;
+        if (_localDiskThumbPending.has(key)) return _localDiskThumbPending.get(key);
+        const task = (async () => {
+          const handle = getSilentDiskHandleForSource(source, rec);
+          if (!handle || typeof handle.queryPermission !== 'function') return '';
+          try {
+            const perm = await handle.queryPermission({ mode: 'read' });
+            if (perm !== 'granted') return '';
+            const resolved = await resolveLocalFileInRoot(handle, rec, _localDiskThumbDirCache);
+            if (!resolved || !resolved.fileHandle) return '';
+            const file = await resolved.fileHandle.getFile();
+            const url = URL.createObjectURL(file);
+            setCachedLocalDiskThumbUrl(key, url);
+            return url;
+          } catch (_) {
+            return '';
+          } finally {
+            _localDiskThumbPending.delete(key);
+          }
+        })();
+        _localDiskThumbPending.set(key, task);
+        return task;
+      }
+
+      function hydrateLocalDiskThumbs(containerEl, jobsMap) {
+        if (!containerEl || !jobsMap || jobsMap.size === 0) return;
+        const queue = Array.from(jobsMap.entries());
+        const concurrency = 4;
+        let idx = 0;
+        const runWorker = async () => {
+          while (idx < queue.length) {
+            if (!containerEl.isConnected) return;
+            const [key, job] = queue[idx++];
+            const url = await resolveLocalDiskThumbUrl(job.source, job.rec);
+            if (!containerEl.isConnected) return;
+            const imgs = containerEl.querySelectorAll(`img[data-disk-thumb-key="${CSS.escape ? CSS.escape(key) : key.replace(/"/g, '\\"')}"]`);
+            imgs.forEach((imgEl) => {
+              const labelEl = imgEl.nextElementSibling;
+              if (url) {
+                imgEl.src = url;
+                imgEl.style.display = 'block';
+                if (labelEl) labelEl.style.display = 'none';
+              } else {
+                imgEl.style.display = 'none';
+                if (labelEl) {
+                  labelEl.style.color = '#cbd5e1';
+                  labelEl.textContent = 'Preview unavailable';
+                }
+              }
+            });
+          }
+        };
+        for (let w = 0; w < Math.min(concurrency, queue.length); w++) {
+          runWorker();
+        }
+      }
 
       window._onOneDriveThumbError = function (imgEl) {
         if (!imgEl) return;
