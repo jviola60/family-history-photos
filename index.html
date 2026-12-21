@@ -6001,10 +6001,11 @@
             const sha1 = String(r.sha1Hash || '').trim().toLowerCase();
             const qxor = String(r.quickXorHash || '').trim().toLowerCase();
             const contentHash = String(r.contentHash || r.fastSig || '').trim().toLowerCase();
+            if (!r.source) r.source = src;
             const entry = {
               recKey,
               source: src,
-              rec: { ...r, source: src },
+              rec: r,
               name: r.name,
               path: r.path || fallbackPath,
               size,
@@ -8566,13 +8567,23 @@
 
             /* Special Batch Queue: Find Duplicates side-by-side comparison */
             if (!activeFolder && activeQueue === 'duplicates') {
-              const dupPairs = findDuplicatePairs(items);
               const idxStats = typeof getIndexedLibraryStats === 'function'
                 ? getIndexedLibraryStats()
                 : { totalIndexed: 0, duplicateGroups: [], duplicateGroupCount: 0, duplicateExtraCount: 0, duplicateWastedBytes: 0, driveOnlyGroupCount: 0, localOnlyGroupCount: 0, crossSourceGroupCount: 0 };
               const activeDupTab = (dupSourceTab === 'workspace')
                 ? 'workspace'
                 : (idxStats.duplicateGroupCount > 0 || dupSourceTab === 'indexed' ? 'indexed' : 'workspace');
+              const wsCacheKey = `${items.length}|${ignoredDupPairKeys ? ignoredDupPairKeys.size : 0}|${typeof masterOverrides !== 'undefined' && masterOverrides ? masterOverrides.size : 0}`;
+              if (!window._fhpWsDupCache || window._fhpWsDupCache.itemsRef !== items || window._fhpWsDupCache.key !== wsCacheKey) {
+                window._fhpWsDupCache = {
+                  itemsRef: items,
+                  key: wsCacheKey,
+                  pairs: activeDupTab === 'workspace' ? findDuplicatePairs(items) : null
+                };
+              }
+              const dupPairs = (activeDupTab === 'workspace' && !window._fhpWsDupCache.pairs)
+                ? (window._fhpWsDupCache.pairs = findDuplicatePairs(items))
+                : (window._fhpWsDupCache.pairs || []);
 
               const dupTabBarHtml = idxStats.totalIndexed > 0 ? `
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px;">
@@ -8580,7 +8591,7 @@
                     📚 Full Indexed Library (${idxStats.duplicateExtraCount.toLocaleString()} copies in ${idxStats.duplicateGroupCount.toLocaleString()} groups)
                   </button>
                   <button class="btn sm ${activeDupTab === 'workspace' ? 'primary' : ''}" type="button" id="btn-dup-src-workspace">
-                    🖼️ Active Workspace Batch (${dupPairs.length} pair${dupPairs.length === 1 ? '' : 's'} of ${items.length})
+                    🖼️ Active Workspace Batch (${window._fhpWsDupCache.pairs ? `${dupPairs.length} pair${dupPairs.length === 1 ? '' : 's'} of ${items.length}` : `${items.length} photos`})
                   </button>
                 </div>` : '';
 
@@ -8688,44 +8699,81 @@
                 const isDiskSource = (s) => s === 'nas' || s === 'local';
                 const isCloudSource = (s) => s === 'gdrive' || s === 'onedrive' || s === 'gphotos';
                 const getProtectedBackupIdx = (g) => {
-                  if (!idxDupKeepDualBackup || !g || !Array.isArray(g.items) || g.items.length < 2) return -1;
-                  const masterSrc = g.items[0].source;
-                  if (isDiskSource(masterSrc)) {
-                    const gdIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'gdrive');
-                    if (gdIdx > 0) return gdIdx;
-                    const odIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'onedrive');
-                    if (odIdx > 0) return odIdx;
-                    const gpIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'gphotos');
-                    return gpIdx > 0 ? gpIdx : -1;
+                  if (!g || !Array.isArray(g.items) || g.items.length < 2) return -1;
+                  if (g._protDualFlag === idxDupKeepDualBackup && g._protOvVer === _idxDupOverrideVersion && typeof g._protIdx === 'number') {
+                    return g._protIdx;
                   }
-                  if (isCloudSource(masterSrc)) {
-                    const nasIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'nas');
-                    if (nasIdx > 0) return nasIdx;
-                    const locIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'local');
-                    return locIdx > 0 ? locIdx : -1;
+                  let res = -1;
+                  if (idxDupKeepDualBackup) {
+                    const masterSrc = g.items[0].source;
+                    if (isDiskSource(masterSrc)) {
+                      const gdIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'gdrive');
+                      if (gdIdx > 0) res = gdIdx;
+                      else {
+                        const odIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'onedrive');
+                        if (odIdx > 0) res = odIdx;
+                        else {
+                          const gpIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'gphotos');
+                          if (gpIdx > 0) res = gpIdx;
+                        }
+                      }
+                    } else if (isCloudSource(masterSrc)) {
+                      const nasIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'nas');
+                      if (nasIdx > 0) res = nasIdx;
+                      else {
+                        const locIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'local');
+                        if (locIdx > 0) res = locIdx;
+                      }
+                    }
                   }
-                  return -1;
+                  g._protDualFlag = idxDupKeepDualBackup;
+                  g._protOvVer = _idxDupOverrideVersion;
+                  g._protIdx = res;
+                  return res;
                 };
+                const countActionableCopies = (g) => {
+                  if (!g || !Array.isArray(g.items) || g.items.length < 2) return 0;
+                  const protIdx = getProtectedBackupIdx(g);
+                  return g.items.length - 1 - (protIdx > 0 ? 1 : 0);
+                };
+                const resolveSelectedDupEntries = () => {
+                  if (selectedIdxDupKeys.size === 0) return [];
+                  const out = [];
+                  const groups = idxStats.duplicateGroups;
+                  for (let gi = 0; gi < groups.length; gi++) {
+                    const grp = groups[gi];
+                    if (!grp || !Array.isArray(grp.items)) continue;
+                    const protIdx = getProtectedBackupIdx(grp);
+                    for (let ci = 1; ci < grp.items.length; ci++) {
+                      if (ci === protIdx) continue;
+                      const it = grp.items[ci];
+                      if (it && selectedIdxDupKeys.has(it.recKey)) {
+                        out.push(it);
+                        if (out.length === selectedIdxDupKeys.size) return out;
+                      }
+                    }
+                  }
+                  return out;
+                };
+
+                if (dualBackupChk) {
+                  dualBackupChk.onchange = () => {
+                    saveIdxDupKeepDualBackup(dualBackupChk.checked);
+                    if (idxDupKeepDualBackup && selectedIdxDupKeys.size > 0) {
+                      const groups = idxStats.duplicateGroups;
+                      for (let gi = 0; gi < groups.length; gi++) {
+                        const grp = groups[gi];
+                        const pIdx = getProtectedBackupIdx(grp);
+                        if (pIdx > 0 && grp.items[pIdx]) selectedIdxDupKeys.delete(grp.items[pIdx].recKey);
+                      }
+                    }
+                    render();
+                  };
+                }
 
                 const loadedLookup = typeof buildLoadedPhotoLookup === 'function' ? buildLoadedPhotoLookup(items) : null;
                 const resultsEl = host.querySelector('#idx-dup-results');
                 const bannerEl = host.querySelector('#idx-dup-thumb-banner');
-
-                const allCopyByRecKey = new Map();
-                for (let gi = 0; gi < idxStats.duplicateGroups.length; gi++) {
-                  const grp = idxStats.duplicateGroups[gi];
-                  const protIdx = getProtectedBackupIdx(grp);
-                  for (let ci = 1; ci < grp.items.length; ci++) {
-                    if (ci === protIdx) {
-                      selectedIdxDupKeys.delete(grp.items[ci].recKey);
-                      continue;
-                    }
-                    allCopyByRecKey.set(grp.items[ci].recKey, grp.items[ci]);
-                  }
-                }
-                Array.from(selectedIdxDupKeys).forEach((rk) => {
-                  if (!allCopyByRecKey.has(rk)) selectedIdxDupKeys.delete(rk);
-                });
 
                 const renderIdxDupResults = () => {
                   if (_idxDupObjectUrls.length) {
@@ -8773,8 +8821,8 @@
                     const protIdx = getProtectedBackupIdx(g);
                     return g.items.filter((_, idx) => idx > 0 && idx !== protIdx);
                   };
-                  const pageCopyCount = pageGroups.reduce((acc, g) => acc + getActionableCopies(g).length, 0);
-                  const filteredCopyCount = filtered.reduce((acc, g) => acc + getActionableCopies(g).length, 0);
+                  const pageCopyCount = pageGroups.reduce((acc, g) => acc + countActionableCopies(g), 0);
+                  const filteredCopyCount = filtered.reduce((acc, g) => acc + countActionableCopies(g), 0);
                   const selCount = selectedIdxDupKeys.size;
 
                   const bulkBarHtml = `
@@ -8804,6 +8852,13 @@
                     </div>` : '';
 
                   const localThumbJobs = new Map();
+                  const diskResPriority = (res) => {
+                    if (!res) return -1;
+                    if (res.mode === 'fileObj') return 4;
+                    if (res.mode === 'handle' && res.source === 'local') return 3;
+                    if (res.mode === 'bridge') return 2;
+                    return 1; // nas handle
+                  };
                   const cardsHtml = pageGroups.map((g, gIdx) => {
                     const MAX_INLINE_COPIES = 12;
                     const protectedIdx = getProtectedBackupIdx(g);
@@ -8812,6 +8867,54 @@
                     const isExpanded = expandedIdxDupGroups.has(g.key);
                     const visibleItems = isExpanded ? g.items : g.items.slice(0, MAX_INLINE_COPIES);
                     const hiddenCount = Math.max(0, g.items.length - visibleItems.length);
+
+                    // Group-level thumbnail sharing for verified identical groups (1 read instead of N!)
+                    let sharedGroupThumbUrl = '';
+                    let sharedGroupCacheKey = '';
+                    let sharedGroupJob = null;
+                    if (g.verifiedDuplicate !== false) {
+                      sharedGroupCacheKey = `dupgrp:${g.key}`;
+                      const grpMemHit = _localDiskThumbCache.get(sharedGroupCacheKey);
+                      if (grpMemHit) {
+                        _localDiskThumbCache.delete(sharedGroupCacheKey);
+                        _localDiskThumbCache.set(sharedGroupCacheKey, grpMemHit);
+                        sharedGroupThumbUrl = grpMemHit;
+                      } else {
+                        for (let si = 0; si < g.items.length; si++) {
+                          const sIt = g.items[si];
+                          if (!sIt || !sIt.rec) continue;
+                          if (sIt.source === 'local' || sIt.source === 'nas') {
+                            const cUrl = getCachedLocalDiskThumbUrl(sIt.source, sIt.rec);
+                            if (cUrl) { sharedGroupThumbUrl = cUrl; break; }
+                          }
+                          const tProbe = getBestThumbnailSrcForRecord(sIt.rec, loadedLookup);
+                          if (tProbe && tProbe.src && !String(tProbe.src).includes('drive.google.com/thumbnail')) {
+                            sharedGroupThumbUrl = tProbe.src;
+                            break;
+                          }
+                        }
+                        if (!sharedGroupThumbUrl) {
+                          let bestIt = null;
+                          let bestRank = -1;
+                          for (let si = 0; si < g.items.length; si++) {
+                            const sIt = g.items[si];
+                            if (!sIt || !sIt.rec || (sIt.source !== 'local' && sIt.source !== 'nas')) continue;
+                            const dRes = getSilentDiskResolutionForSource(sIt.source, sIt.rec);
+                            if (!dRes) continue;
+                            const rk = diskResPriority({ ...dRes, source: sIt.source });
+                            if (rk > bestRank) {
+                              bestRank = rk;
+                              bestIt = sIt;
+                              if (rk === 4) break;
+                            }
+                          }
+                          if (bestIt) {
+                            sharedGroupJob = { source: bestIt.source, rec: bestIt.rec, cacheKeyOverride: sharedGroupCacheKey };
+                          }
+                        }
+                      }
+                    }
+
                     const copiesHtml = visibleItems.map((it, cIdx) => {
                       const isMaster = cIdx === 0;
                       const isProtectedBackup = !isMaster && cIdx === protectedIdx;
@@ -8821,12 +8924,16 @@
                       let isOneDrive = false;
                       let cloudId = '';
                       let diskThumbKey = '';
-                      if ((it.source === 'local' || it.source === 'nas') && it.rec && it.rec.fileObj) {
+                      if (g.verifiedDuplicate !== false && sharedGroupThumbUrl) {
+                        thumbSrc = sharedGroupThumbUrl;
+                        isDrive = false;
+                        isOneDrive = false;
+                      } else if ((it.source === 'local' || it.source === 'nas') && it.rec && it.rec.fileObj && it.rec.fileObj.size <= 200 * 1024) {
                         try {
                           thumbSrc = URL.createObjectURL(it.rec.fileObj);
                           _idxDupObjectUrls.push(thumbSrc);
                         } catch (_) {}
-                      } else {
+                      } else if (it.source !== 'local' && it.source !== 'nas') {
                         const tInfo = getBestThumbnailSrcForRecord(it.rec, loadedLookup);
                         thumbSrc = tInfo.src;
                         isDrive = tInfo.isDrive;
@@ -8837,7 +8944,12 @@
                         const cachedUrl = getCachedLocalDiskThumbUrl(it.source, it.rec);
                         if (cachedUrl) {
                           thumbSrc = cachedUrl;
-                        } else if (getSilentDiskHandleForSource(it.source, it.rec)) {
+                        } else if (sharedGroupJob) {
+                          diskThumbKey = sharedGroupCacheKey;
+                          if (!localThumbJobs.has(sharedGroupCacheKey)) {
+                            localThumbJobs.set(sharedGroupCacheKey, sharedGroupJob);
+                          }
+                        } else if (getSilentDiskResolutionForSource(it.source, it.rec)) {
                           diskThumbKey = getLocalDiskThumbCacheKey(it.source, it.rec);
                           localThumbJobs.set(diskThumbKey, { source: it.source, rec: it.rec });
                         }
@@ -8845,6 +8957,8 @@
                       const zoomIdx = zoomMetaList.length;
                       zoomMetaList.push({
                         src: thumbSrc,
+                        source: it.source,
+                        rec: it.rec,
                         title: it.name,
                         subtitle: `${fmtSourceName(it.source)} · ${it.path} · ${fmtBytes(it.size)}`
                       });
@@ -9073,14 +9187,14 @@
                   const btnMoveSel = resultsEl.querySelector('#btn-idx-move-selected');
                   if (btnMoveSel) {
                     btnMoveSel.onclick = () => {
-                      const entries = Array.from(selectedIdxDupKeys).map((rk) => allCopyByRecKey.get(rk)).filter(Boolean);
+                      const entries = resolveSelectedDupEntries();
                       executeIndexedDuplicateAction(entries, 'review', { label: `${entries.length.toLocaleString()} checked copies` });
                     };
                   }
                   const btnDelSel = resultsEl.querySelector('#btn-idx-del-selected');
                   if (btnDelSel) {
                     btnDelSel.onclick = () => {
-                      const entries = Array.from(selectedIdxDupKeys).map((rk) => allCopyByRecKey.get(rk)).filter(Boolean);
+                      const entries = resolveSelectedDupEntries();
                       executeIndexedDuplicateAction(entries, 'delete', { label: `${entries.length.toLocaleString()} checked copies` });
                     };
                   }
@@ -9176,7 +9290,15 @@
                       const liveImg = el.querySelector('img');
                       const liveSrc = (liveImg && liveImg.style.display !== 'none' && (liveImg.currentSrc || liveImg.getAttribute('src'))) || (meta && meta.src) || '';
                       if (meta && liveSrc && typeof openPhotoZoomLightbox === 'function') {
-                        openPhotoZoomLightbox({ ...meta, src: liveSrc });
+                        const canUpgradeDisk = (meta.source === 'local' || meta.source === 'nas') && meta.rec && Number(meta.rec.size) > 200 * 1024;
+                        openPhotoZoomLightbox({
+                          ...meta,
+                          src: liveSrc,
+                          resolveFullSrc: canUpgradeDisk ? async () => {
+                            const f = await resolveFullDiskFileForPreview(meta.source, meta.rec);
+                            return f ? URL.createObjectURL(f) : '';
+                          } : null
+                        });
                       }
                     };
                   });
@@ -9185,7 +9307,7 @@
                     attachDriveThumbAutoRefresh(resultsEl, bannerEl);
                   }
                   if (localThumbJobs.size > 0) {
-                    hydrateLocalDiskThumbs(resultsEl, localThumbJobs);
+                    hydrateLocalDiskThumbs(resultsEl, localThumbJobs, { bannerEl, onUnlocked: () => renderIdxDupResults() });
                   }
                 };
 
@@ -9790,7 +9912,7 @@
                     attachDriveThumbAutoRefresh(resultsEl, bannerEl);
                   }
                   if (localListThumbJobs.size > 0) {
-                    hydrateLocalDiskThumbs(resultsEl, localListThumbJobs);
+                    hydrateLocalDiskThumbs(resultsEl, localListThumbJobs, { bannerEl, onUnlocked: () => renderIdxListResults() });
                   }
                   syncIdxListUi();
                 };
@@ -35079,7 +35201,82 @@
       const _localDiskThumbCache = new Map();
       const _localDiskThumbPending = new Map();
       const _localDiskThumbDirCache = new Map();
-      const MAX_LOCAL_DISK_THUMB_CACHE = 300;
+      const MAX_LOCAL_DISK_THUMB_CACHE = 1500;
+      const THUMB_CACHE_DB_NAME = 'FamilyHistoryPhotos_ThumbCacheDB';
+      const THUMB_CACHE_STORE = 'thumbs';
+      const MAX_IDB_THUMB_ENTRIES = 1200;
+      let _thumbCacheDbPromise = null;
+      let _idbThumbWriteCount = 0;
+
+      function openThumbCacheDb() {
+        if (_thumbCacheDbPromise) return _thumbCacheDbPromise;
+        _thumbCacheDbPromise = new Promise((resolve) => {
+          if (typeof indexedDB === 'undefined') return resolve(null);
+          try {
+            const req = indexedDB.open(THUMB_CACHE_DB_NAME, 1);
+            req.onupgradeneeded = (e) => {
+              const db = e.target.result;
+              if (!db.objectStoreNames.contains(THUMB_CACHE_STORE)) {
+                const store = db.createObjectStore(THUMB_CACHE_STORE, { keyPath: 'k' });
+                store.createIndex('ts', 'ts', { unique: false });
+              }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+          } catch (_) {
+            resolve(null);
+          }
+        });
+        return _thumbCacheDbPromise;
+      }
+
+      async function getThumbBlobFromIdb(key) {
+        if (!key) return null;
+        try {
+          const db = await openThumbCacheDb();
+          if (!db) return null;
+          return await new Promise((resolve) => {
+            const tx = db.transaction(THUMB_CACHE_STORE, 'readonly');
+            const req = tx.objectStore(THUMB_CACHE_STORE).get(key);
+            req.onsuccess = () => resolve(req.result && req.result.blob ? req.result.blob : null);
+            req.onerror = () => resolve(null);
+          });
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function saveThumbBlobToIdb(key, blob) {
+        if (!key || !(blob instanceof Blob) || blob.size <= 0 || blob.size > 200 * 1024) return;
+        openThumbCacheDb().then((db) => {
+          if (!db) return;
+          try {
+            const tx = db.transaction(THUMB_CACHE_STORE, 'readwrite');
+            tx.objectStore(THUMB_CACHE_STORE).put({ k: key, blob, ts: Date.now() });
+            _idbThumbWriteCount++;
+            if (_idbThumbWriteCount % 50 === 0) {
+              const countTx = db.transaction(THUMB_CACHE_STORE, 'readwrite');
+              const store = countTx.objectStore(THUMB_CACHE_STORE);
+              const countReq = store.count();
+              countReq.onsuccess = () => {
+                const extra = (countReq.result || 0) - MAX_IDB_THUMB_ENTRIES;
+                if (extra <= 0) return;
+                const idx = store.index('ts');
+                let deleted = 0;
+                const curReq = idx.openCursor();
+                curReq.onsuccess = (ev) => {
+                  const cur = ev.target.result;
+                  if (cur && deleted < extra) {
+                    cur.delete();
+                    deleted++;
+                    cur.continue();
+                  }
+                };
+              };
+            }
+          } catch (_) {}
+        }).catch(() => {});
+      }
 
       function getLocalDiskThumbCacheKey(source, rec) {
         const p = String((rec && (rec.webkitRelativePath || rec.path || rec.name)) || '').replace(/\\/g, '/').toLowerCase();
@@ -35110,38 +35307,229 @@
         _localDiskThumbCache.set(key, url);
       }
 
-      function getSilentDiskHandleForSource(source, rec) {
+      function getSilentDiskResolutionForSource(source, rec) {
+        if (!rec) return null;
+        if (rec.fileObj) {
+          return { mode: 'fileObj', fileObj: rec.fileObj, handle: null, prefixCount: 0 };
+        }
+        const raw = String(rec.webkitRelativePath || rec.path || '').replace(/\\/g, '/');
+        const parts = raw.split('/').filter(Boolean);
+        if (parts.length > 0 && rec.name && parts[parts.length - 1] === rec.name) parts.pop();
+
         if (source === 'nas') {
-          const raw = String((rec && (rec.webkitRelativePath || rec.path)) || '').replace(/\\/g, '/');
-          const firstSeg = raw.split('/').filter(Boolean)[0] || '';
+          const firstSeg = parts[0] || '';
           const key = firstSeg.toLowerCase();
-          return (key && _nasShareHandles && _nasShareHandles.get(key)) || _nasRootDirHandle || null;
+          const handle = (key && _nasShareHandles && _nasShareHandles.get(key)) || _nasRootDirHandle || null;
+          return handle ? { mode: 'handle', handle, prefixCount: 0 } : null;
         }
         if (source === 'local') {
-          return _writableLocalRootHandle || null;
+          if (_localFolderHandles && _localFolderHandles.size > 0) {
+            for (let len = parts.length; len >= 1; len--) {
+              const pKey = parts.slice(0, len).join('/').toLowerCase();
+              const h = _localFolderHandles.get(pKey);
+              if (h && typeof h.getDirectoryHandle === 'function') {
+                return { mode: 'handle', handle: h, prefixCount: len };
+              }
+            }
+            for (let d = 0; d < parts.length; d++) {
+              const segH = _localFolderHandles.get(parts[d].toLowerCase());
+              if (segH && typeof segH.getDirectoryHandle === 'function') {
+                return { mode: 'handle', handle: segH, prefixCount: d + 1 };
+              }
+            }
+          }
+          if (_writableLocalRootHandle && typeof _writableLocalRootHandle.getDirectoryHandle === 'function') {
+            return { mode: 'handle', handle: _writableLocalRootHandle, prefixCount: 0 };
+          }
+          if (typeof _fhpLocalBridge !== 'undefined' && _fhpLocalBridge && _fhpLocalBridge.connected) {
+            return { mode: 'bridge', handle: null, prefixCount: 0 };
+          }
         }
         return null;
+      }
+
+      function getSilentDiskHandleForSource(source, rec) {
+        const res = getSilentDiskResolutionForSource(source, rec);
+        return res ? (res.handle || true) : null;
       }
 
       function renderDiskThumbPlaceholder(diskThumbKey, altText) {
         return `<img data-disk-thumb-key="${esc(diskThumbKey)}" alt="${esc(altText || '')}" style="display:none;max-width:100%;max-height:100%;object-fit:contain;"><div style="display:flex;width:100%;height:100%;align-items:center;justify-content:center;color:#94a3b8;font-size:12px;padding:8px;text-align:center;">Loading preview…</div>`;
       }
 
-      async function resolveLocalDiskThumbUrl(source, rec) {
-        const key = getLocalDiskThumbCacheKey(source, rec);
+      async function rotateSmallThumbBlob(rawThumbBlob, orientation) {
+        if (!rawThumbBlob || !orientation || orientation <= 1 || typeof createImageBitmap !== 'function') return rawThumbBlob;
+        let bmp = null;
+        try {
+          bmp = await createImageBitmap(rawThumbBlob);
+          const w = bmp.width;
+          const h = bmp.height;
+          if (!w || !h) return rawThumbBlob;
+          const swap = orientation >= 5 && orientation <= 8;
+          const cw = swap ? h : w;
+          const ch = swap ? w : h;
+          let canvas;
+          if (typeof OffscreenCanvas !== 'undefined') canvas = new OffscreenCanvas(cw, ch);
+          else {
+            canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+          }
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return rawThumbBlob;
+          if (orientation === 2) ctx.transform(-1, 0, 0, 1, w, 0);
+          else if (orientation === 3) ctx.transform(-1, 0, 0, -1, w, h);
+          else if (orientation === 4) ctx.transform(1, 0, 0, -1, 0, h);
+          else if (orientation === 5) ctx.transform(0, 1, 1, 0, 0, 0);
+          else if (orientation === 6) ctx.transform(0, 1, -1, 0, h, 0);
+          else if (orientation === 7) ctx.transform(0, -1, -1, 0, h, w);
+          else if (orientation === 8) ctx.transform(0, -1, 1, 0, 0, w);
+          ctx.drawImage(bmp, 0, 0);
+          if (typeof canvas.convertToBlob === 'function') {
+            return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.82 });
+          }
+          return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || rawThumbBlob), 'image/jpeg', 0.82));
+        } catch (_) {
+          return rawThumbBlob;
+        } finally {
+          if (bmp && typeof bmp.close === 'function') { try { bmp.close(); } catch (_) {} }
+        }
+      }
+
+      async function extractFastThumbnailBlob(file) {
+        if (!file || !file.size || file.size <= 0) return null;
+        if (file.size <= 160 * 1024) return file;
+
+        const isJpeg = /\.(jpe?g)$/i.test(file.name || '') || /image\/jpe?g/i.test(file.type || '');
+        if (isJpeg && window.exifr && typeof window.exifr.thumbnail === 'function') {
+          try {
+            const sliceLen = Math.min(file.size, 262144);
+            const headBuf = await file.slice(0, sliceLen).arrayBuffer();
+            const headBytes = new Uint8Array(headBuf);
+            const thumbBytes = await window.exifr.thumbnail(headBytes).catch(() => null);
+            if (thumbBytes && thumbBytes.byteLength >= 512 && thumbBytes[0] === 0xff && thumbBytes[1] === 0xd8) {
+              const mainOri = (typeof window.exifr.orientation === 'function' ? await window.exifr.orientation(headBytes).catch(() => 1) : 1) || 1;
+              const thumbOri = (mainOri > 1 && typeof window.exifr.orientation === 'function' ? await window.exifr.orientation(thumbBytes).catch(() => 1) : 1) || 1;
+              let thumbBlob = new Blob([thumbBytes], { type: 'image/jpeg' });
+              if (mainOri > 1 && thumbOri === 1) {
+                thumbBlob = await rotateSmallThumbBlob(thumbBlob, mainOri);
+              }
+              return thumbBlob;
+            }
+          } catch (_) {}
+        }
+
+        if (typeof createImageBitmap === 'function') {
+          let bmp = null;
+          try {
+            try {
+              bmp = await createImageBitmap(file, { resizeWidth: 360, resizeQuality: 'low' });
+            } catch (_) {
+              bmp = await createImageBitmap(file);
+            }
+            const srcW = bmp.width || 1;
+            const srcH = bmp.height || 1;
+            const scale = Math.min(1, 360 / Math.max(srcW, srcH));
+            const dstW = Math.max(1, Math.round(srcW * scale));
+            const dstH = Math.max(1, Math.round(srcH * scale));
+            let canvas;
+            if (typeof OffscreenCanvas !== 'undefined') canvas = new OffscreenCanvas(dstW, dstH);
+            else {
+              canvas = document.createElement('canvas');
+              canvas.width = dstW;
+              canvas.height = dstH;
+            }
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(bmp, 0, 0, dstW, dstH);
+              const outBlob = typeof canvas.convertToBlob === 'function'
+                ? await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 })
+                : await new Promise((resolve) => canvas.toBlob((b) => resolve(b || null), 'image/jpeg', 0.78));
+              if (outBlob) return outBlob;
+            }
+          } catch (_) {
+            // fall through
+          } finally {
+            if (bmp && typeof bmp.close === 'function') { try { bmp.close(); } catch (_) {} }
+          }
+        }
+
+        return file.size <= 15 * 1024 * 1024 ? file : null;
+      }
+
+      async function resolveFullDiskFileForPreview(source, rec) {
+        const res = getSilentDiskResolutionForSource(source, rec);
+        if (!res) return null;
+        if (res.mode === 'fileObj') return res.fileObj;
+        if (res.mode === 'handle' && res.handle) {
+          try {
+            if (typeof res.handle.queryPermission === 'function') {
+              const perm = await res.handle.queryPermission({ mode: 'read' });
+              if (perm !== 'granted') return null;
+            }
+            const resolved = await resolveLocalFileInRoot(res.handle, rec, _localDiskThumbDirCache, res.prefixCount);
+            if (!resolved || !resolved.fileHandle) return null;
+            return await resolved.fileHandle.getFile();
+          } catch (_) {
+            return null;
+          }
+        }
+        if (res.mode === 'bridge' && typeof _fhpLocalBridge !== 'undefined' && _fhpLocalBridge && _fhpLocalBridge.connected) {
+          try {
+            const { roots: winProf } = typeof detectGlobalWinProfileRoots === 'function' ? detectGlobalWinProfileRoots() : { roots: new Set() };
+            const raw = String(rec.webkitRelativePath || (rec.path ? `${rec.path}/${rec.name || ''}` : (rec.name || ''))).replace(/\\/g, '/');
+            const parts = raw.split('/').filter(Boolean);
+            let wp = parts.join('\\');
+            if (/^[a-z]:?$/i.test(parts[0])) {
+              const drv = parts[0].replace(/:$/, '').toUpperCase();
+              wp = parts.length > 1 ? `${drv}:\\${parts.slice(1).join('\\')}` : `${drv}:\\`;
+            } else if (parts[0] && parts[0].toLowerCase() === 'users') {
+              wp = `C:\\Users\\${parts.slice(1).join('\\')}`;
+            } else if (parts[0] && winProf && winProf.has(parts[0].toLowerCase())) {
+              wp = `C:\\Users\\${parts.join('\\')}`;
+            }
+            const resp = await fetch(`${_fhpLocalBridge.url}/file?token=${encodeURIComponent(_fhpLocalBridge.token)}&path=${encodeURIComponent(wp)}`, { targetAddressSpace: 'loopback' });
+            if (!resp.ok) return null;
+            const blob = await resp.blob();
+            return new File([blob], rec.name || 'photo.jpg', { type: blob.type || 'image/jpeg', lastModified: Number(rec.lastModified) || Date.now() });
+          } catch (_) {
+            return null;
+          }
+        }
+        return null;
+      }
+
+      async function resolveLocalDiskThumbUrl(source, rec, cacheKeyOverride = '', promptHandlesOut = null) {
+        const key = cacheKeyOverride || getLocalDiskThumbCacheKey(source, rec);
         const cached = _localDiskThumbCache.get(key);
         if (cached) return cached;
         if (_localDiskThumbPending.has(key)) return _localDiskThumbPending.get(key);
         const task = (async () => {
-          const handle = getSilentDiskHandleForSource(source, rec);
-          if (!handle || typeof handle.queryPermission !== 'function') return '';
           try {
-            const perm = await handle.queryPermission({ mode: 'read' });
-            if (perm !== 'granted') return '';
-            const resolved = await resolveLocalFileInRoot(handle, rec, _localDiskThumbDirCache);
-            if (!resolved || !resolved.fileHandle) return '';
-            const file = await resolved.fileHandle.getFile();
-            const url = URL.createObjectURL(file);
+            // 1. Check persistent IndexedDB thumbnail cache first (instant across reloads!)
+            const idbBlob = await getThumbBlobFromIdb(key);
+            if (idbBlob) {
+              const idbUrl = URL.createObjectURL(idbBlob);
+              setCachedLocalDiskThumbUrl(key, idbUrl);
+              return idbUrl;
+            }
+            // 2. Check silent handle / fileObj / Local Bridge
+            const res = getSilentDiskResolutionForSource(source, rec);
+            if (!res) return '';
+            if (res.mode === 'handle' && res.handle && typeof res.handle.queryPermission === 'function') {
+              const perm = await res.handle.queryPermission({ mode: 'read' });
+              if (perm === 'prompt') {
+                if (promptHandlesOut) promptHandlesOut.add(res.handle);
+                return '';
+              }
+              if (perm !== 'granted') return '';
+            }
+            const file = await resolveFullDiskFileForPreview(source, rec);
+            if (!file) return '';
+            const thumbBlob = await extractFastThumbnailBlob(file);
+            if (!thumbBlob) return '';
+            saveThumbBlobToIdb(key, thumbBlob);
+            const url = URL.createObjectURL(thumbBlob);
             setCachedLocalDiskThumbUrl(key, url);
             return url;
           } catch (_) {
@@ -35154,35 +35542,151 @@
         return task;
       }
 
-      function hydrateLocalDiskThumbs(containerEl, jobsMap) {
+      function hydrateLocalDiskThumbs(containerEl, jobsMap, options = {}) {
         if (!containerEl || !jobsMap || jobsMap.size === 0) return;
-        const queue = Array.from(jobsMap.entries());
-        const concurrency = 4;
-        let idx = 0;
-        const runWorker = async () => {
-          while (idx < queue.length) {
-            if (!containerEl.isConnected) return;
-            const [key, job] = queue[idx++];
-            const url = await resolveLocalDiskThumbUrl(job.source, job.rec);
-            if (!containerEl.isConnected) return;
-            const imgs = containerEl.querySelectorAll(`img[data-disk-thumb-key="${CSS.escape ? CSS.escape(key) : key.replace(/"/g, '\\"')}"]`);
-            imgs.forEach((imgEl) => {
-              const labelEl = imgEl.nextElementSibling;
-              if (url) {
-                imgEl.src = url;
-                imgEl.style.display = 'block';
-                if (labelEl) labelEl.style.display = 'none';
-              } else {
-                imgEl.style.display = 'none';
-                if (labelEl) {
-                  labelEl.style.color = '#cbd5e1';
-                  labelEl.textContent = 'Preview unavailable';
-                }
+        const gen = (containerEl._fhpDiskHydrateGen || 0) + 1;
+        containerEl._fhpDiskHydrateGen = gen;
+        if (containerEl._fhpDiskThumbObserver) {
+          try { containerEl._fhpDiskThumbObserver.disconnect(); } catch (_) {}
+          containerEl._fhpDiskThumbObserver = null;
+        }
+
+        const bannerEl = options.bannerEl || null;
+        const onUnlocked = typeof options.onUnlocked === 'function' ? options.onUnlocked : null;
+        const promptHandles = new Set();
+
+        const applyUrlToKey = (key, url) => {
+          if (!containerEl.isConnected || containerEl._fhpDiskHydrateGen !== gen) return;
+          const escKey = CSS.escape ? CSS.escape(key) : key.replace(/"/g, '\\"');
+          const imgs = containerEl.querySelectorAll(`img[data-disk-thumb-key="${escKey}"]`);
+          imgs.forEach((imgEl) => {
+            const labelEl = imgEl.nextElementSibling;
+            if (url) {
+              imgEl.src = url;
+              imgEl.style.display = 'block';
+              if (labelEl) labelEl.style.display = 'none';
+            } else {
+              imgEl.style.display = 'none';
+              if (labelEl) {
+                labelEl.style.color = '#cbd5e1';
+                labelEl.textContent = 'Preview unavailable';
               }
-            });
+            }
+          });
+        };
+
+        const priorityQueue = [];
+        const backgroundQueue = [];
+        const queuedKeys = new Set();
+        const keyToEls = new Map();
+        const winH = window.innerHeight || 900;
+
+        jobsMap.forEach((job, key) => {
+          const cached = _localDiskThumbCache.get(key);
+          if (cached) {
+            applyUrlToKey(key, cached);
+            return;
+          }
+          const escKey = CSS.escape ? CSS.escape(key) : key.replace(/"/g, '\\"');
+          const imgs = Array.from(containerEl.querySelectorAll(`img[data-disk-thumb-key="${escKey}"]`));
+          if (imgs.length === 0) return;
+          keyToEls.set(key, imgs);
+          let nearViewport = false;
+          for (let i = 0; i < imgs.length; i++) {
+            const rect = imgs[i].getBoundingClientRect();
+            if (rect.top < winH + 600 && rect.bottom > -300) {
+              nearViewport = true;
+              break;
+            }
+          }
+          queuedKeys.add(key);
+          if (nearViewport) priorityQueue.push([key, job]);
+          else backgroundQueue.push([key, job]);
+        });
+
+        if (priorityQueue.length === 0 && backgroundQueue.length === 0) return;
+
+        // Promote off-screen thumbnails to priorityQueue as soon as user scrolls near them
+        if (backgroundQueue.length > 0 && typeof IntersectionObserver !== 'undefined') {
+          const obs = new IntersectionObserver((entries) => {
+            if (!containerEl.isConnected || containerEl._fhpDiskHydrateGen !== gen) {
+              obs.disconnect();
+              return;
+            }
+            for (let i = 0; i < entries.length; i++) {
+              const ev = entries[i];
+              if (!ev.isIntersecting) continue;
+              const k = ev.target && ev.target.getAttribute ? ev.target.getAttribute('data-disk-thumb-key') : '';
+              if (!k || !queuedKeys.has(k)) continue;
+              const bgIdx = backgroundQueue.findIndex((pair) => pair[0] === k);
+              if (bgIdx >= 0) {
+                const [pair] = backgroundQueue.splice(bgIdx, 1);
+                priorityQueue.unshift(pair);
+              }
+              obs.unobserve(ev.target);
+            }
+          }, { rootMargin: '600px 0px' });
+          backgroundQueue.forEach(([k]) => {
+            const imgs = keyToEls.get(k);
+            if (imgs && imgs[0]) obs.observe(imgs[0]);
+          });
+          containerEl._fhpDiskThumbObserver = obs;
+        }
+
+        let activeCount = 0;
+        let promptBannerShown = false;
+        const maybeShowPromptBanner = () => {
+          if (promptBannerShown || promptHandles.size === 0 || !bannerEl || !bannerEl.isConnected) return;
+          if (bannerEl.querySelector('#fhp-unlock-saved-previews')) return;
+          promptBannerShown = true;
+          bannerEl.style.display = 'flex';
+          const bar = document.createElement('div');
+          bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;flex-wrap:wrap;';
+          bar.innerHTML = `<span>🖥️ Saved folder permission needs 1 click after reload to show instant previews (${promptHandles.size} folder${promptHandles.size === 1 ? '' : 's'}).</span><button type="button" class="btn sm primary" id="fhp-unlock-saved-previews">🔓 Enable Saved Folder Previews</button>`;
+          bannerEl.appendChild(bar);
+          const btn = bar.querySelector('#fhp-unlock-saved-previews');
+          if (btn) {
+            btn.onclick = async () => {
+              btn.disabled = true;
+              btn.textContent = 'Allowing...';
+              const list = Array.from(promptHandles);
+              for (let i = 0; i < list.length; i++) {
+                try { await list[i].requestPermission({ mode: 'read' }); } catch (_) {}
+              }
+              bar.remove();
+              if (bannerEl.children.length === 0) bannerEl.style.display = 'none';
+              if (onUnlocked) onUnlocked();
+            };
           }
         };
-        for (let w = 0; w < Math.min(concurrency, queue.length); w++) {
+
+        const concurrency = 6;
+        const runWorker = async () => {
+          activeCount++;
+          try {
+            while (true) {
+              if (!containerEl.isConnected || containerEl._fhpDiskHydrateGen !== gen) return;
+              const next = priorityQueue.length > 0
+                ? priorityQueue.shift()
+                : (backgroundQueue.length > 0 ? backgroundQueue.shift() : null);
+              if (!next) return;
+              const [key, job] = next;
+              queuedKeys.delete(key);
+              const url = await resolveLocalDiskThumbUrl(job.source, job.rec, job.cacheKeyOverride || key, promptHandles);
+              if (!containerEl.isConnected || containerEl._fhpDiskHydrateGen !== gen) return;
+              applyUrlToKey(key, url);
+              if (promptHandles.size > 0) maybeShowPromptBanner();
+            }
+          } finally {
+            activeCount--;
+            if (activeCount === 0 && containerEl._fhpDiskHydrateGen === gen && containerEl._fhpDiskThumbObserver) {
+              try { containerEl._fhpDiskThumbObserver.disconnect(); } catch (_) {}
+              containerEl._fhpDiskThumbObserver = null;
+            }
+          }
+        };
+        const totalJobs = priorityQueue.length + backgroundQueue.length;
+        for (let w = 0; w < Math.min(concurrency, totalJobs); w++) {
           runWorker();
         }
       }
@@ -35607,7 +36111,7 @@
         upgradePreviewImageIfPossible(img, src, 800);
       }
 
-      function openPhotoZoomLightbox({ src, title = '', subtitle = '', actionLabel = '', onAction = null } = {}) {
+      function openPhotoZoomLightbox({ src, title = '', subtitle = '', actionLabel = '', onAction = null, resolveFullSrc = null } = {}) {
         if (!src) return;
         hidePhotoHoverPreview();
         const backdrop = document.createElement('div');
@@ -35618,6 +36122,7 @@
             <div style="min-width:0;flex:1;">
               <div style="font-size:14px;font-weight:700;word-break:break-word;">${esc(title || 'Photo Preview')}</div>
               ${subtitle ? `<div style="font-size:12px;color:#cbd5e1;margin-top:2px;word-break:break-word;">${esc(subtitle)}</div>` : ''}
+              <div id="plb-full-status" style="display:none;font-size:11px;color:#93c5fd;margin-top:2px;">Loading full resolution…</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
               ${actionLabel && typeof onAction === 'function' ? `<button type="button" class="btn sm primary" id="plb-action">${esc(actionLabel)}</button>` : ''}
@@ -35628,14 +36133,38 @@
         document.body.appendChild(backdrop);
 
         const img = backdrop.querySelector('.photo-lightbox-img');
+        const fullStatusEl = backdrop.querySelector('#plb-full-status');
+        let tempFullBlobUrl = '';
+        let closed = false;
         img.dataset.baseSrc = src;
         img.src = src;
         upgradePreviewImageIfPossible(img, src, 1600);
 
         const closeLightbox = () => {
+          closed = true;
           document.removeEventListener('keydown', onKeyDown);
+          if (tempFullBlobUrl) {
+            try { URL.revokeObjectURL(tempFullBlobUrl); } catch (_) {}
+            tempFullBlobUrl = '';
+          }
           if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
         };
+        if (typeof resolveFullSrc === 'function') {
+          if (fullStatusEl) fullStatusEl.style.display = 'block';
+          Promise.resolve().then(() => resolveFullSrc()).then((fullUrl) => {
+            if (closed || !fullUrl) {
+              if (fullUrl && fullUrl.startsWith('blob:')) { try { URL.revokeObjectURL(fullUrl); } catch (_) {} }
+              if (fullStatusEl) fullStatusEl.style.display = 'none';
+              return;
+            }
+            if (fullUrl.startsWith('blob:')) tempFullBlobUrl = fullUrl;
+            img.onload = () => { if (fullStatusEl) fullStatusEl.style.display = 'none'; };
+            img.onerror = () => { if (fullStatusEl) fullStatusEl.style.display = 'none'; };
+            img.src = fullUrl;
+          }).catch(() => {
+            if (fullStatusEl) fullStatusEl.style.display = 'none';
+          });
+        }
         const onKeyDown = (e) => {
           if (e.key === 'Escape') closeLightbox();
         };
