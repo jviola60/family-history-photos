@@ -4478,8 +4478,10 @@
       const NAS_ROOT_DIR_HANDLE_KEY = 'nas_root_dir_handle_v1';
       const NAS_SHARE_HANDLES_KEY = 'nas_share_handles_v1';
       const CONSOLIDATE_DEST_DIR_HANDLE_KEY = 'consolidate_dest_dir_handle_v1';
+      const CONSOLIDATE_ICLOUD_DIR_HANDLE_KEY = 'consolidate_icloud_dir_handle_v1';
       const CONSOLIDATE_CKPT_PREFIX = 'consolidate_ckpt_v1::';
       const IDX_DUP_MASTER_OVERRIDES_KEY = 'fhp_idx_dup_master_overrides_v1';
+      const DUP_KEEP_DUAL_BACKUP_KEY = 'fhp_dup_keep_dual_backup_v1';
       let _nasIndexRestoreStarted = false;
       let _nasRootDirHandle = null;
       let _nasShareHandles = new Map();
@@ -4487,6 +4489,7 @@
       let _nasLastPickedHandle = null;
       let _localLastPickedHandle = null;
       const DEST_PICKER_ID = 'consolidate_dest_picker';
+      const ICLOUD_PICKER_ID = 'consolidate_icloud_picker';
       let _nasClassicFileInput = null;
       const _nasScanState = {
         active: false,
@@ -5911,6 +5914,20 @@
       let selectedIdxDupKeys = new Set();
       const expandedIdxDupGroups = new Set();
       let idxDupMasterOverrides = loadIdxDupMasterOverrides();
+      let idxDupKeepDualBackup = (() => {
+        try {
+          const v = localStorage.getItem(DUP_KEEP_DUAL_BACKUP_KEY);
+          return v === null ? true : v === '1';
+        } catch (_) {
+          return true;
+        }
+      })();
+      function saveIdxDupKeepDualBackup(val) {
+        idxDupKeepDualBackup = Boolean(val);
+        try {
+          localStorage.setItem(DUP_KEEP_DUAL_BACKUP_KEY, idxDupKeepDualBackup ? '1' : '0');
+        } catch (_) {}
+      }
       let _idxDupOverrideVersion = 0;
       let _writableLocalRootHandle = null;
       let _cachedIndexedLibraryStats = { version: -1, ignoredSize: -1, overrideVersion: -1, data: null };
@@ -6622,9 +6639,499 @@
         });
       }
 
+      const _DUP_WIN_PLATFORM = /\bWin/i.test((typeof navigator !== 'undefined' && (navigator.userAgent || navigator.platform)) || '');
+      const _DUP_WIN_PROFILE_MARKER_RE = /^(onedrive(\s*-.*)?|appdata|downloads|documents|desktop|pictures|videos|music|qsync|contacts|favorites|links|saved games|crossdevice)$/i;
+      const _DUP_WIN_RESTRICTED_SHELL_RE = /^(onedrive(\s*-.*)?|downloads|desktop|documents|pictures|videos|music)$/i;
+
+      function detectGlobalWinProfileRoots() {
+        const roots = new Set();
+        let winUser = '';
+        if (!_DUP_WIN_PLATFORM || !Array.isArray(photoLibraryIndex.local)) return { roots, winUser };
+        for (let i = 0; i < photoLibraryIndex.local.length; i++) {
+          const r = photoLibraryIndex.local[i];
+          if (!r) continue;
+          const raw = String(r.webkitRelativePath || r.path || '').replace(/\\/g, '/');
+          const parts = raw.split('/').filter(Boolean);
+          if (parts.length > 0 && r.name && parts[parts.length - 1] === r.name) parts.pop();
+          if (parts.length >= 2) {
+            const p0 = parts[0];
+            if (p0.toLowerCase() === 'users' && parts[1]) {
+              if (!winUser) winUser = parts[1];
+            } else if (!/^[a-z]:?$/i.test(p0) && _DUP_WIN_PROFILE_MARKER_RE.test(parts[1])) {
+              roots.add(p0.toLowerCase());
+              if (!winUser) winUser = p0;
+            }
+          }
+        }
+        return { roots, winUser };
+      }
+
+      function getWritableDiskGroupForRecord(source, rec, winProfileRoots, extraExpandedKeys = null) {
+        const raw = String((rec && (rec.webkitRelativePath || rec.path || '')) || '').replace(/\\/g, '/');
+        const parts = raw.split('/').filter(Boolean);
+        if (parts.length > 0 && rec && rec.name && parts[parts.length - 1] === rec.name) parts.pop();
+
+        if (source === 'nas') {
+          const topSeg = parts[0] || photoLibraryIndex.nasFolderName || 'NAS';
+          const handleKey = topSeg.toLowerCase();
+          const host = String(photoLibraryIndex.nasLabel || 'NAS').trim().replace(/^[\\/]+|[\\/]+$/g, '') || 'NAS';
+          return {
+            groupKey: `nas:${handleKey}`,
+            source: 'nas',
+            handleKey,
+            pickName: topSeg,
+            dispParts: [topSeg],
+            prefixCount: 0,
+            explorerPath: _DUP_WIN_PLATFORM ? `\\\\${host}\\${topSeg}` : `//${host}/${topSeg}`,
+            canSplit: false
+          };
+        }
+
+        const dirParts = parts.length > 0 ? parts : [photoLibraryIndex.localFolderName || rootFolderName || 'Local_Photos'];
+        let depth = 0;
+
+        // If a saved handle already exists for a prefix of dirParts (and user hasn't explicitly split it), reuse that depth
+        let matchedSavedDepth = -1;
+        for (let d = dirParts.length - 1; d >= 0; d--) {
+          const pKey = dirParts.slice(0, d + 1).join('/').toLowerCase();
+          if (extraExpandedKeys && extraExpandedKeys.has(pKey)) continue;
+          if (_localFolderHandles && _localFolderHandles.has(pKey)) {
+            matchedSavedDepth = d;
+            break;
+          }
+        }
+
+        if (matchedSavedDepth >= 0) {
+          depth = matchedSavedDepth;
+        } else {
+          while (depth + 1 < dirParts.length && depth < 5) {
+            const curKey = dirParts.slice(0, depth + 1).join('/').toLowerCase();
+            const seg = dirParts[depth];
+            const shouldStep = Boolean(
+              (extraExpandedKeys && extraExpandedKeys.has(curKey))
+              || /^([a-z]:?|users|home)$/i.test(seg)
+              || (depth === 0 && winProfileRoots && winProfileRoots.has(dirParts[0].toLowerCase()))
+              || (_DUP_WIN_PLATFORM && _DUP_WIN_RESTRICTED_SHELL_RE.test(seg))
+            );
+            if (!shouldStep) break;
+            depth++;
+          }
+        }
+
+        const dispParts = dirParts.slice(0, depth + 1);
+        const handleKey = dispParts.join('/').toLowerCase();
+        const pickName = dispParts[dispParts.length - 1];
+        const prefixCount = depth + 1;
+        const canSplit = dirParts.length > depth + 1;
+
+        let explorerPath = dispParts.join('/');
+        if (_DUP_WIN_PLATFORM) {
+          if (/^[a-z]:?$/i.test(dispParts[0])) {
+            const drv = dispParts[0].replace(/:$/, '').toUpperCase();
+            explorerPath = dispParts.length > 1 ? `${drv}:\\${dispParts.slice(1).join('\\')}` : `${drv}:\\`;
+          } else if (dispParts[0].toLowerCase() === 'users') {
+            explorerPath = `C:\\Users\\${dispParts.slice(1).join('\\')}`;
+          } else if (winProfileRoots && winProfileRoots.has(dispParts[0].toLowerCase())) {
+            explorerPath = `C:\\Users\\${dispParts.join('\\')}`;
+          } else {
+            explorerPath = dispParts.join('\\');
+          }
+        }
+
+        return {
+          groupKey: `local:${handleKey}`,
+          source: 'local',
+          handleKey,
+          pickName,
+          dispParts,
+          prefixCount,
+          explorerPath,
+          canSplit
+        };
+      }
+
+      async function promptGuidedDuplicateFolderAccess(uniqueTargets, action = 'delete', { scopeDesc = '', sizeNote = '', label = '' } = {}) {
+        if (typeof restoreLocalRootHandleFromDb === 'function') await restoreLocalRootHandleFromDb();
+        if (typeof restoreNasRootHandleFromDb === 'function') await restoreNasRootHandleFromDb();
+
+        const isDiskEntry = (entry) => {
+          const s = entry && entry.source;
+          return s === 'local' || s === 'nas' || (s === 'onedrive' && entry.rec && (entry.rec.isLocalDiskCopy || entry.rec.fileObj || !entry.rec.cloudId));
+        };
+        const getEffectiveDiskSource = (entry) => (entry.source === 'nas' ? 'nas' : 'local');
+
+        const diskEntries = uniqueTargets.filter(isDiskEntry);
+        const cloudEntries = uniqueTargets.filter((e) => !isDiskEntry(e));
+
+        const confirmMsg = action === 'delete'
+          ? `PERMANENTLY DELETE ${uniqueTargets.length.toLocaleString()} file${uniqueTargets.length === 1 ? '' : 's'}${sizeNote} (${scopeDesc})${label ? ` for ${label}` : ''}?\n\n• Every "★ Keep (Master)" copy stays untouched.\n• Local, NAS & Google Drive files are permanently removed; OneDrive files move to OneDrive Recycle Bin so future scans will NEVER bring them back.\n• This cannot be undone.`
+          : `Move ${uniqueTargets.length.toLocaleString()} file${uniqueTargets.length === 1 ? '' : 's'}${sizeNote} (${scopeDesc}) into Review / Trash?\n\n• Local & NAS copies move into a "_Duplicates_Review" subfolder.\n• Google Drive & OneDrive copies move to Cloud Trash / Recycle Bin.\n• Every "★ Keep (Master)" copy stays untouched.`;
+
+        if (diskEntries.length === 0) {
+          if (!window.confirm(confirmMsg)) return { proceed: false };
+          return { proceed: true, groupHandles: new Map(), targetGroupMap: new Map(), skippedGroupKeys: new Set() };
+        }
+
+        const { roots: winProfileRoots } = detectGlobalWinProfileRoots();
+        const extraExpandedKeys = new Set();
+        const skippedGroupKeys = new Set();
+        const groupHandles = new Map();
+        const targetGroupMap = new Map();
+        let diskGroups = new Map();
+
+        const probeCandidateHandle = async (grp) => {
+          const cand = grp.source === 'nas'
+            ? ((_nasShareHandles && _nasShareHandles.get(grp.handleKey))
+              || (_nasRootDirHandle && String(_nasRootDirHandle.name || '').trim().toLowerCase() === grp.handleKey ? _nasRootDirHandle : null))
+            : ((_localFolderHandles && (_localFolderHandles.get(grp.handleKey) || _localFolderHandles.get(grp.pickName.toLowerCase())))
+              || (_writableLocalRootHandle && String(_writableLocalRootHandle.name || '').trim().toLowerCase() === grp.pickName.toLowerCase() ? _writableLocalRootHandle : null));
+          if (!cand || typeof cand.getDirectoryHandle !== 'function') return { state: 'needs_pick', candidate: null };
+          try {
+            let perm = typeof cand.queryPermission === 'function' ? await cand.queryPermission({ mode: 'readwrite' }) : 'granted';
+            if (perm !== 'granted') return { state: 'needs_perm', candidate: cand };
+            const sampleRec = grp.entries[0] && grp.entries[0].rec;
+            if (sampleRec) {
+              try {
+                await resolveLocalFileInRoot(cand, sampleRec, null, grp.prefixCount);
+              } catch (resErr) {
+                if (resErr && resErr.name === 'NotFoundError') return { state: 'needs_pick', candidate: null };
+              }
+            }
+            return { state: 'ready', candidate: cand };
+          } catch (_) {
+            return { state: 'needs_pick', candidate: null };
+          }
+        };
+
+        const buildGroups = async () => {
+          diskGroups = new Map();
+          targetGroupMap.clear();
+          for (let i = 0; i < diskEntries.length; i++) {
+            const entry = diskEntries[i];
+            const effSrc = getEffectiveDiskSource(entry);
+            const info = getWritableDiskGroupForRecord(effSrc, entry.rec, winProfileRoots, extraExpandedKeys);
+            let grp = diskGroups.get(info.groupKey);
+            if (!grp) {
+              grp = { ...info, entries: [], state: 'needs_pick', candidate: null, errorMsg: '' };
+              diskGroups.set(info.groupKey, grp);
+            }
+            grp.entries.push(entry);
+            targetGroupMap.set(entry.recKey, grp);
+          }
+          for (const grp of diskGroups.values()) {
+            const already = groupHandles.get(grp.groupKey);
+            if (already) {
+              grp.candidate = already;
+              grp.state = 'ready';
+              continue;
+            }
+            const probed = await probeCandidateHandle(grp);
+            grp.candidate = probed.candidate;
+            grp.state = probed.state;
+            if (probed.state === 'ready' && probed.candidate) {
+              groupHandles.set(grp.groupKey, probed.candidate);
+            }
+          }
+        };
+
+        await buildGroups();
+
+        const allAlreadyReady = Array.from(diskGroups.values()).every((g) => g.state === 'ready');
+        if (allAlreadyReady) {
+          if (!window.confirm(confirmMsg)) return { proceed: false };
+          return { proceed: true, groupHandles, targetGroupMap, skippedGroupKeys };
+        }
+
+        // Guided Modal UI
+        return await new Promise((resolve) => {
+          let settled = false;
+          let liveTipMsg = '';
+          let liveTipTone = 'info';
+
+          const overlay = document.createElement('div');
+          overlay.className = 'modal-backdrop';
+          overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,15,14,0.62);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;';
+          document.body.appendChild(overlay);
+
+          const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+            resolve(result);
+          };
+
+          const renderModal = () => {
+            const groupsArr = Array.from(diskGroups.values());
+            const activeGroups = groupsArr.filter((g) => !skippedGroupKeys.has(g.groupKey));
+            const readyActiveGroups = activeGroups.filter((g) => g.state === 'ready');
+            const unreadyActiveGroups = activeGroups.filter((g) => g.state !== 'ready');
+            const readyDiskCopyCount = readyActiveGroups.reduce((acc, g) => acc + g.entries.length, 0);
+            const totalReadyCopies = cloudEntries.length + readyDiskCopyCount;
+            const actionWord = action === 'delete' ? 'Delete' : 'Move to Review';
+            const actionVerb = action === 'delete' ? 'permanently delete' : 'move into _Duplicates_Review';
+            const tipColors = liveTipTone === 'error'
+              ? { bg: '#fef2f2', bd: '#fecaca', fg: '#991b1b' }
+              : (liveTipTone === 'success'
+                ? { bg: '#dcfce7', bd: '#86efac', fg: '#14532d' }
+                : { bg: '#eff6ff', bd: '#93c5fd', fg: '#1e3a8a' });
+
+            const rowsHtml = groupsArr.map((grp, idx) => {
+              const isSkipped = skippedGroupKeys.has(grp.groupKey);
+              const isReady = grp.state === 'ready';
+              const copyWord = grp.entries.length === 1 ? 'copy' : 'copies';
+              const srcPill = grp.source === 'nas'
+                ? '<span style="font-size:10.5px;padding:1px 6px;border-radius:999px;background:#dbeafe;color:#1e40af;font-weight:700;">🖥️ NAS</span>'
+                : '<span style="font-size:10.5px;padding:1px 6px;border-radius:999px;background:#e2e8f0;color:#334155;font-weight:700;">📁 This PC</span>';
+              const statusHtml = isSkipped
+                ? '<span class="pill neu" style="font-size:11px;">Skipped</span>'
+                : (isReady
+                  ? '<span class="pill pos" style="font-size:11px;font-weight:700;">✓ Ready</span>'
+                  : (grp.state === 'needs_perm'
+                    ? `<button type="button" class="btn sm primary" data-gf-allow="${idx}">🔓 Allow "${esc(grp.pickName)}"</button>`
+                    : `<button type="button" class="btn sm primary" data-gf-pick="${idx}">📁 Select "${esc(grp.pickName)}" Folder...</button>`));
+              return `
+                <div style="padding:10px 12px;border-radius:8px;border:1px solid ${isSkipped ? '#cbd5e1' : (isReady ? '#86efac' : '#cbd5e1')};background:${isSkipped ? '#f8fafc' : (isReady ? '#f0fdf4' : '#ffffff')};display:flex;flex-direction:column;gap:6px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                    <div style="display:flex;flex-direction:column;gap:3px;min-width:220px;flex:1;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        ${srcPill}
+                        <strong style="font-size:13px;${isSkipped ? 'color:#64748b;text-decoration:line-through;' : 'color:#0f172a;'}">${esc(grp.pickName)}</strong>
+                        <span class="muted" style="font-size:11.5px;">(${grp.entries.length.toLocaleString()} duplicate ${copyWord})</span>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <code style="font-size:11px;background:#f1f5f9;color:#334155;padding:2px 6px;border-radius:4px;word-break:break-all;">${esc(grp.explorerPath)}</code>
+                        ${!isReady && !isSkipped ? `<button type="button" class="btn sm" data-gf-copy="${idx}" style="padding:1px 6px;font-size:10.5px;height:22px;">📋 Copy Path</button>` : ''}
+                      </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      ${statusHtml}
+                      ${grp.canSplit && !isReady && !isSkipped ? `<button type="button" class="btn sm" data-gf-split="${idx}" title="If your browser blocks this parent folder, split into specific subfolders">➕ Subfolders</button>` : ''}
+                      <button type="button" class="btn sm" data-gf-skip="${idx}" style="font-size:11px;padding:3px 8px;">${isSkipped ? '↩ Include' : '⏭️ Skip'}</button>
+                    </div>
+                  </div>
+                  ${grp.errorMsg ? `<div style="font-size:11.5px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:6px 8px;line-height:1.4;">${esc(grp.errorMsg)}</div>` : ''}
+                </div>`;
+            }).join('');
+
+            const cloudNoteHtml = cloudEntries.length > 0
+              ? `<div style="font-size:12px;color:#14532d;background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:7px 10px;">☁️ <strong>${cloudEntries.length.toLocaleString()}</strong> cloud duplicate ${cloudEntries.length === 1 ? 'copy is' : 'copies are'} ready automatically (no File Explorer prompt needed).</div>`
+              : '';
+
+            overlay.innerHTML = `
+              <div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:720px;width:100%;max-height:90vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,0.34);overflow:hidden;">
+                <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                  <div>
+                    <h2 style="margin:0;font-size:17px;font-weight:700;">${action === 'delete' ? '🗑️ Authorize Folder Access to Delete Duplicate Copies' : '📁 Authorize Folder Access to Move Copies to Review'}</h2>
+                    <p class="muted" style="margin:2px 0 0;font-size:12px;">${uniqueTargets.length.toLocaleString()} duplicate ${uniqueTargets.length === 1 ? 'copy' : 'copies'}${sizeNote}${label ? ` · ${esc(label)}` : ''}</p>
+                  </div>
+                  <button type="button" class="btn-close-prominent" id="gf-close">✕ Cancel</button>
+                </div>
+                <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+                  <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:9px;padding:9px 12px;font-size:12.5px;color:#14532d;line-height:1.45;">
+                    <strong>★ Every "Keep (Master)" photo (and any protected Backup copy) stays completely untouched.</strong><br>
+                    <strong>Why File Explorer &amp; a black "Save changes?" popup appear:</strong> You are <u>NOT</u> saving new files. Browser security requires you to select each folder below where duplicate copies live, then click <strong>"Save changes"</strong> on the black browser prompt so this page is allowed to ${actionVerb} those duplicate copies.
+                  </div>
+                  ${liveTipMsg ? `<div style="background:${tipColors.bg};border:1px solid ${tipColors.bd};color:${tipColors.fg};border-radius:8px;padding:8px 11px;font-size:12px;line-height:1.45;">${esc(liveTipMsg)}</div>` : ''}
+                  ${cloudNoteHtml}
+                  <div style="font-size:12px;font-weight:700;color:var(--text);">Folders containing duplicate copies (${readyActiveGroups.length} of ${activeGroups.length} ready):</div>
+                  <div style="display:flex;flex-direction:column;gap:8px;">
+                    ${rowsHtml}
+                  </div>
+                </div>
+                <div style="padding:12px 18px;border-top:1px solid var(--border);background:var(--raised);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn sm" id="gf-cancel">Cancel</button>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    ${(totalReadyCopies > 0 && unreadyActiveGroups.length > 0)
+                      ? `<button type="button" class="btn sm ${action === 'delete' ? 'danger' : 'primary'}" id="gf-skip-and-go">Skip Unconnected &amp; ${actionWord} (${totalReadyCopies.toLocaleString()})</button>`
+                      : ''}
+                    <button type="button" class="btn sm ${action === 'delete' ? 'danger' : 'primary'}" id="gf-proceed" ${(totalReadyCopies === 0 || unreadyActiveGroups.length > 0) ? 'disabled' : ''}>
+                      ${action === 'delete' ? `🗑️ Permanently Delete ${totalReadyCopies.toLocaleString()} ${totalReadyCopies === 1 ? 'Copy' : 'Copies'}` : `📁 Move ${totalReadyCopies.toLocaleString()} ${totalReadyCopies === 1 ? 'Copy' : 'Copies'} to Review`}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `;
+
+            overlay.querySelector('#gf-close').onclick = () => finish({ proceed: false });
+            overlay.querySelector('#gf-cancel').onclick = () => finish({ proceed: false });
+
+            const proceedBtn = overlay.querySelector('#gf-proceed');
+            if (proceedBtn) {
+              proceedBtn.onclick = () => {
+                if (action === 'delete') {
+                  const ok = window.confirm(`Final check: PERMANENTLY DELETE ${totalReadyCopies.toLocaleString()} duplicate ${totalReadyCopies === 1 ? 'copy' : 'copies'}?\n\n• Every "★ Keep (Master)" copy (and any protected Backup copy) stays untouched.\n• This cannot be undone.`);
+                  if (!ok) return;
+                }
+                finish({ proceed: true, groupHandles, targetGroupMap, skippedGroupKeys });
+              };
+            }
+            const skipAndGoBtn = overlay.querySelector('#gf-skip-and-go');
+            if (skipAndGoBtn) {
+              skipAndGoBtn.onclick = () => {
+                unreadyActiveGroups.forEach((g) => skippedGroupKeys.add(g.groupKey));
+                if (action === 'delete') {
+                  const ok = window.confirm(`Skip ${unreadyActiveGroups.length} unconnected folder(s) and PERMANENTLY DELETE ${totalReadyCopies.toLocaleString()} ready duplicate ${totalReadyCopies === 1 ? 'copy' : 'copies'}?\n\n• Every "★ Keep (Master)" copy (and any protected Backup copy) stays untouched.\n• This cannot be undone.`);
+                  if (!ok) return;
+                }
+                finish({ proceed: true, groupHandles, targetGroupMap, skippedGroupKeys });
+              };
+            }
+
+            overlay.querySelectorAll('[data-gf-copy]').forEach((btn) => {
+              btn.onclick = () => {
+                const grp = groupsArr[Number(btn.getAttribute('data-gf-copy'))];
+                if (grp && grp.explorerPath && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                  navigator.clipboard.writeText(grp.explorerPath).then(() => {
+                    btn.textContent = '✓ Copied!';
+                    setTimeout(() => { if (btn.isConnected) btn.textContent = '📋 Copy Path'; }, 1600);
+                  }).catch(() => {});
+                }
+              };
+            });
+
+            overlay.querySelectorAll('[data-gf-skip]').forEach((btn) => {
+              btn.onclick = () => {
+                const grp = groupsArr[Number(btn.getAttribute('data-gf-skip'))];
+                if (!grp) return;
+                if (skippedGroupKeys.has(grp.groupKey)) skippedGroupKeys.delete(grp.groupKey);
+                else skippedGroupKeys.add(grp.groupKey);
+                renderModal();
+              };
+            });
+
+            overlay.querySelectorAll('[data-gf-split]').forEach((btn) => {
+              btn.onclick = async () => {
+                const grp = groupsArr[Number(btn.getAttribute('data-gf-split'))];
+                if (!grp) return;
+                extraExpandedKeys.add(grp.handleKey);
+                groupHandles.delete(grp.groupKey);
+                await buildGroups();
+                liveTipTone = 'info';
+                liveTipMsg = `Split "${grp.pickName}" into its specific subfolder(s) so your browser lets you pick them individually.`;
+                renderModal();
+              };
+            });
+
+            overlay.querySelectorAll('[data-gf-allow]').forEach((btn) => {
+              btn.onclick = async () => {
+                const grp = groupsArr[Number(btn.getAttribute('data-gf-allow'))];
+                if (!grp || !grp.candidate) return;
+                btn.disabled = true;
+                grp.errorMsg = '';
+                liveTipTone = 'info';
+                liveTipMsg = `If your browser shows a black "Save changes to ${grp.pickName}?" prompt, click "Save changes" to allow ${action === 'delete' ? 'deleting' : 'moving'} the duplicate copies inside it.`;
+                renderModal();
+                try {
+                  const perm = await grp.candidate.requestPermission({ mode: 'readwrite' });
+                  if (perm === 'granted') {
+                    const sampleRec = grp.entries[0] && grp.entries[0].rec;
+                    let found = !sampleRec;
+                    if (sampleRec) {
+                      try {
+                        await resolveLocalFileInRoot(grp.candidate, sampleRec, null, grp.prefixCount);
+                        found = true;
+                      } catch (resErr) {
+                        if (resErr && resErr.name !== 'NotFoundError') throw resErr;
+                      }
+                    }
+                    if (found) {
+                      grp.state = 'ready';
+                      groupHandles.set(grp.groupKey, grp.candidate);
+                      liveTipTone = 'success';
+                      liveTipMsg = `✓ "${grp.pickName}" is ready!`;
+                    } else {
+                      grp.state = 'needs_pick';
+                      grp.candidate = null;
+                      grp.errorMsg = `Saved folder "${grp.pickName}" did not contain "${(sampleRec && (sampleRec.webkitRelativePath || sampleRec.name)) || ''}". Click "Select Folder" to pick it.`;
+                    }
+                  } else {
+                    grp.errorMsg = `Permission for "${grp.pickName}" was declined. Click Allow again and choose "Save changes".`;
+                  }
+                } catch (err) {
+                  grp.state = 'needs_pick';
+                  grp.candidate = null;
+                  grp.errorMsg = (err && err.message) || 'Saved folder handle expired — click "Select Folder" below.';
+                }
+                renderModal();
+              };
+            });
+
+            overlay.querySelectorAll('[data-gf-pick]').forEach((btn) => {
+              btn.onclick = async () => {
+                const grp = groupsArr[Number(btn.getAttribute('data-gf-pick'))];
+                if (!grp) return;
+                btn.disabled = true;
+                grp.errorMsg = '';
+                if (grp.explorerPath && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                  navigator.clipboard.writeText(grp.explorerPath).catch(() => {});
+                }
+                liveTipTone = 'info';
+                liveTipMsg = `📋 Copied "${grp.explorerPath}" to your clipboard! In File Explorer: click the top address bar → press Ctrl+V then Enter → click Select Folder → click "Save changes" on the black browser popup.`;
+                renderModal();
+                try {
+                  const pickedHandle = grp.source === 'nas'
+                    ? await pickNasDirectory('readwrite', grp.handleKey)
+                    : await pickLocalDirectory('readwrite', { handleKey: grp.handleKey, pickName: grp.pickName });
+                  if (typeof pickedHandle.queryPermission === 'function') {
+                    let perm = await pickedHandle.queryPermission({ mode: 'readwrite' });
+                    if (perm !== 'granted' && typeof pickedHandle.requestPermission === 'function') {
+                      perm = await pickedHandle.requestPermission({ mode: 'readwrite' });
+                    }
+                    if (perm !== 'granted') {
+                      throw new Error(`Permission was declined for "${pickedHandle.name}". Choose "Save changes" on the browser prompt so duplicates can be ${action === 'delete' ? 'deleted' : 'moved'}.`);
+                    }
+                  }
+                  let matched = grp.entries.length === 0;
+                  for (let eIdx = 0; eIdx < grp.entries.length && eIdx < 5; eIdx++) {
+                    try {
+                      await resolveLocalFileInRoot(pickedHandle, grp.entries[eIdx].rec, null, grp.prefixCount);
+                      matched = true;
+                      break;
+                    } catch (probeErr) {
+                      if (probeErr && probeErr.name !== 'NotFoundError') throw probeErr;
+                    }
+                  }
+                  if (!matched) {
+                    const samplePath = (grp.entries[0] && grp.entries[0].rec && (grp.entries[0].rec.webkitRelativePath || grp.entries[0].rec.name)) || grp.pickName;
+                    grp.errorMsg = `⚠️ "${pickedHandle.name}" does not contain "${samplePath}". Click [📁 Select "${grp.pickName}" Folder...] and paste "${grp.explorerPath}" into File Explorer's address bar.`;
+                    liveTipTone = 'error';
+                    liveTipMsg = `Selected "${pickedHandle.name}", which doesn't match "${grp.pickName}". Try again using the copied path.`;
+                  } else {
+                    if (grp.source === 'nas') {
+                      if (_nasShareHandles) _nasShareHandles.set(grp.handleKey, pickedHandle);
+                      await saveNasRootHandleToDb(pickedHandle, grp.handleKey);
+                    } else {
+                      await saveLocalFolderHandleToDb(pickedHandle, grp.handleKey);
+                    }
+                    grp.candidate = pickedHandle;
+                    grp.state = 'ready';
+                    groupHandles.set(grp.groupKey, pickedHandle);
+                    liveTipTone = 'success';
+                    liveTipMsg = `✓ Connected "${pickedHandle.name}" for ${grp.entries.length.toLocaleString()} duplicate ${grp.entries.length === 1 ? 'copy' : 'copies'}!`;
+                  }
+                } catch (err) {
+                  if (err && err.name === 'AbortError') {
+                    liveTipTone = 'info';
+                    liveTipMsg = `Cancelled picking "${grp.pickName}". Click Select Folder when ready, or click Skip.`;
+                  } else {
+                    grp.errorMsg = (err && err.message) || String(err || 'Could not select folder');
+                    liveTipTone = 'error';
+                    liveTipMsg = grp.errorMsg;
+                  }
+                }
+                renderModal();
+              };
+            });
+          };
+
+          attachSafeBackdropClose(overlay, () => finish({ proceed: false }));
+          renderModal();
+        });
+      }
+
       async function executeIndexedDuplicateAction(targetEntries, action = 'delete', { label = '' } = {}) {
         const seen = new Set();
-        const uniqueTargets = [];
+        let uniqueTargets = [];
         for (let i = 0; i < (targetEntries || []).length; i++) {
           const entry = targetEntries[i];
           if (!entry || !entry.recKey || seen.has(entry.recKey)) continue;
@@ -6636,62 +7143,57 @@
           return;
         }
 
-        let localCnt = 0;
-        let nasCnt = 0;
-        let driveCnt = 0;
-        let onedriveCnt = 0;
-        let gphotosCnt = 0;
-        let totalBytes = 0;
-        for (let i = 0; i < uniqueTargets.length; i++) {
-          const entry = uniqueTargets[i];
-          const s = entry.source;
-          const isDiskCopy = s === 'local' || (s === 'onedrive' && entry.rec && (entry.rec.isLocalDiskCopy || entry.rec.fileObj || !entry.rec.cloudId));
-          if (s === 'gdrive') driveCnt++;
-          else if (s === 'nas') nasCnt++;
-          else if (s === 'onedrive' && !isDiskCopy) onedriveCnt++;
-          else if (s === 'gphotos') gphotosCnt++;
-          else localCnt++;
-          totalBytes += Number(entry.size) || 0;
+        const describeTargets = (list) => {
+          let localCnt = 0, nasCnt = 0, driveCnt = 0, onedriveCnt = 0, gphotosCnt = 0, totalBytes = 0;
+          for (let i = 0; i < list.length; i++) {
+            const entry = list[i];
+            const s = entry.source;
+            const isDiskCopy = s === 'local' || (s === 'onedrive' && entry.rec && (entry.rec.isLocalDiskCopy || entry.rec.fileObj || !entry.rec.cloudId));
+            if (s === 'gdrive') driveCnt++;
+            else if (s === 'nas') nasCnt++;
+            else if (s === 'onedrive' && !isDiskCopy) onedriveCnt++;
+            else if (s === 'gphotos') gphotosCnt++;
+            else localCnt++;
+            totalBytes += Number(entry.size) || 0;
+          }
+          const sizeNote = totalBytes > 0
+            ? ` (~${totalBytes >= 1073741824 ? `${(totalBytes / 1073741824).toFixed(2)} GB` : (totalBytes >= 1048576 ? `${(totalBytes / 1048576).toFixed(1)} MB` : `${Math.round(totalBytes / 1024).toLocaleString()} KB`)})`
+            : '';
+          const scopeDesc = [
+            localCnt > 0 ? `${localCnt.toLocaleString()} on your computer disk` : '',
+            nasCnt > 0 ? `${nasCnt.toLocaleString()} on your NAS (${photoLibraryIndex.nasLabel || 'NAS'})` : '',
+            driveCnt > 0 ? `${driveCnt.toLocaleString()} on Google Drive` : '',
+            onedriveCnt > 0 ? `${onedriveCnt.toLocaleString()} on Microsoft OneDrive` : '',
+            gphotosCnt > 0 ? `${gphotosCnt.toLocaleString()} in Google Photos index` : ''
+          ].filter(Boolean).join(', ');
+          return { localCnt, nasCnt, driveCnt, onedriveCnt, gphotosCnt, sizeNote, scopeDesc };
+        };
+
+        const initialStats = describeTargets(uniqueTargets);
+        const accessRes = await promptGuidedDuplicateFolderAccess(uniqueTargets, action, {
+          scopeDesc: initialStats.scopeDesc,
+          sizeNote: initialStats.sizeNote,
+          label
+        });
+        if (!accessRes || !accessRes.proceed) return;
+
+        if (accessRes.skippedGroupKeys && accessRes.skippedGroupKeys.size > 0) {
+          uniqueTargets = uniqueTargets.filter((entry) => {
+            const grp = accessRes.targetGroupMap && accessRes.targetGroupMap.get(entry.recKey);
+            return !grp || !accessRes.skippedGroupKeys.has(grp.groupKey);
+          });
         }
-        const sizeNote = totalBytes > 0
-          ? ` (~${totalBytes >= 1073741824 ? `${(totalBytes / 1073741824).toFixed(2)} GB` : (totalBytes >= 1048576 ? `${(totalBytes / 1048576).toFixed(1)} MB` : `${Math.round(totalBytes / 1024).toLocaleString()} KB`)})`
-          : '';
-        const scopeDesc = [
-          localCnt > 0 ? `${localCnt.toLocaleString()} on your computer disk` : '',
-          nasCnt > 0 ? `${nasCnt.toLocaleString()} on your NAS (${photoLibraryIndex.nasLabel || 'NAS'})` : '',
-          driveCnt > 0 ? `${driveCnt.toLocaleString()} on Google Drive` : '',
-          onedriveCnt > 0 ? `${onedriveCnt.toLocaleString()} on Microsoft OneDrive` : '',
-          gphotosCnt > 0 ? `${gphotosCnt.toLocaleString()} in Google Photos index` : ''
-        ].filter(Boolean).join(', ');
+        if (uniqueTargets.length === 0) {
+          notify('No ready duplicate copies left to process.');
+          return;
+        }
 
-        const confirmMsg = action === 'delete'
-          ? `PERMANENTLY DELETE ${uniqueTargets.length.toLocaleString()} file${uniqueTargets.length === 1 ? '' : 's'}${sizeNote} (${scopeDesc})${label ? ` for ${label}` : ''}?\n\n• Every "★ Keep (Master)" copy stays untouched.\n• Local, NAS & Google Drive files are permanently removed; OneDrive files move to OneDrive Recycle Bin so future scans will NEVER bring them back.\n• This cannot be undone.`
-          : `Move ${uniqueTargets.length.toLocaleString()} file${uniqueTargets.length === 1 ? '' : 's'}${sizeNote} (${scopeDesc}) into Review / Trash?\n\n• Local & NAS copies move into a "_Duplicates_Review" subfolder.\n• Google Drive & OneDrive copies move to Cloud Trash / Recycle Bin.\n• Every "★ Keep (Master)" copy stays untouched.`;
-
-        if (!window.confirm(confirmMsg)) return;
-
+        const { driveCnt, onedriveCnt } = describeTargets(uniqueTargets);
         const expectedRoot = photoLibraryIndex.localFolderName || rootFolderName || '';
         const expectedNasRoot = photoLibraryIndex.nasFolderName || '';
-        let nasWriteHandle = null;
-        const nasWriteHandlesByShare = new Map();
         let driveWriteToken = '';
         let odWriteToken = '';
         try {
-          if (localCnt > 0) {
-            await ensureWritableLocalFolderHandle(expectedRoot);
-          }
-          if (nasCnt > 0) {
-            const nasTargets = uniqueTargets.filter((e) => e.source === 'nas');
-            for (let i = 0; i < nasTargets.length; i++) {
-              const raw = String((nasTargets[i].rec && (nasTargets[i].rec.webkitRelativePath || nasTargets[i].rec.path)) || '').replace(/\\/g, '/');
-              const shareSeg = (raw.split('/').filter(Boolean)[0] || expectedNasRoot || 'nas').toLowerCase();
-              if (!nasWriteHandlesByShare.has(shareSeg)) {
-                const h = await getNasHandleForRecord(nasTargets[i].rec, 'readwrite');
-                nasWriteHandlesByShare.set(shareSeg, h);
-                if (!nasWriteHandle) nasWriteHandle = h;
-              }
-            }
-          }
           if (driveCnt > 0) {
             if (!window.DriveSyncUtil) {
               throw new Error('Google Drive sync helper is still loading — please try again in a second.');
@@ -6759,6 +7261,8 @@
               barEl.style.width = `${Math.max(4, Math.round(((i + 1) / uniqueTargets.length) * 100))}%`;
             }
             try {
+              const grp = accessRes.targetGroupMap && accessRes.targetGroupMap.get(entry.recKey);
+              const grpHandle = (grp && accessRes.groupHandles && accessRes.groupHandles.get(grp.groupKey)) || null;
               if (entry.source === 'gdrive') {
                 const cloudId = String(entry.rec.cloudId || entry.rec.id || '').trim();
                 if (!cloudId) throw new Error('Missing Google Drive file ID.');
@@ -6770,7 +7274,7 @@
                 removedDriveIds.add(cloudId);
               } else if (entry.source === 'onedrive') {
                 if (entry.rec && (entry.rec.isLocalDiskCopy || entry.rec.fileObj || !entry.rec.cloudId)) {
-                  const res = await applyLocalDiskAction(entry.rec, action, expectedRoot);
+                  const res = await applyLocalDiskAction(entry.rec, action, (grp && grp.pickName) || expectedRoot, grpHandle, grp ? grp.prefixCount : 0);
                   if (entry.rec.id) removedOnedriveIds.add(String(entry.rec.id));
                   if (entry.rec.webkitRelativePath) removedLocalRelPaths.add(entry.rec.webkitRelativePath);
                   if (action === 'review' && res && res.targetName) {
@@ -6783,10 +7287,7 @@
                   removedOnedriveIds.add(odId);
                 }
               } else if (entry.source === 'nas') {
-                const rawPath = String((entry.rec && (entry.rec.webkitRelativePath || entry.rec.path)) || '').replace(/\\/g, '/');
-                const shareSeg = (rawPath.split('/').filter(Boolean)[0] || expectedNasRoot || 'nas').toLowerCase();
-                const shareHandle = nasWriteHandlesByShare.get(shareSeg) || nasWriteHandle;
-                const res = await applyLocalDiskAction(entry.rec, action, expectedNasRoot, shareHandle);
+                const res = await applyLocalDiskAction(entry.rec, action, (grp && grp.pickName) || expectedNasRoot, grpHandle, grp ? grp.prefixCount : 0);
                 if (entry.rec.id) removedNasIds.add(entry.rec.id);
                 if (entry.rec.webkitRelativePath) removedNasRelPaths.add(entry.rec.webkitRelativePath);
                 if (action === 'review' && res && res.targetName) {
@@ -6796,7 +7297,7 @@
                 const gpId = String(entry.rec.cloudId || entry.rec.id || entry.name || '').trim();
                 if (gpId) removedGphotosIds.add(gpId);
               } else {
-                const res = await applyLocalDiskAction(entry.rec, action, expectedRoot);
+                const res = await applyLocalDiskAction(entry.rec, action, (grp && grp.pickName) || expectedRoot, grpHandle, grp ? grp.prefixCount : 0);
                 if (entry.rec.id) removedLocalIds.add(entry.rec.id);
                 if (entry.rec.webkitRelativePath) removedLocalRelPaths.add(entry.rec.webkitRelativePath);
                 if (action === 'review' && res && res.targetName) {
@@ -8114,6 +8615,9 @@
                           <button class="btn sm ${_nasRootDirHandle ? 'success' : ''}" type="button" id="btn-idx-unlock-nas" title="Authorize write access on your NAS share to delete or move NAS duplicates">
                             ${_nasRootDirHandle ? `🔓 NAS Ready (${esc(_nasRootDirHandle.name)})` : '🔐 Unlock NAS Delete / Move'}
                           </button>` : ''}
+                        <button class="btn sm success" type="button" id="btn-idx-backup-masters" title="Save a backup copy of all unique ★ Master photos to Google Drive, OneDrive, iCloud Drive, and/or NAS">
+                          🛡️ Back Up Masters (NAS + Cloud)
+                        </button>
                         <button class="btn sm accent" type="button" id="btn-idx-dup-drive-sync" title="Compare local folders against Google Drive and safely move Cloud-Only duplicates to Google Drive Trash">
                           ☁️ Drive Sync &amp; Trash Cleanup
                         </button>
@@ -8129,6 +8633,12 @@
                       ${idxStats.gphotosOnlyGroupCount > 0 ? `<button class="btn sm ${idxDupFilter === 'gphotos' ? 'primary' : ''}" type="button" data-idx-dup-filter="gphotos">📷 Google Photos Only (${idxStats.gphotosOnlyGroupCount.toLocaleString()})</button>` : ''}
                       <button class="btn sm ${idxDupFilter === 'cross' ? 'primary' : ''}" type="button" data-idx-dup-filter="cross">🔀 Across Sources (${idxStats.crossSourceGroupCount.toLocaleString()})</button>
                       <input type="search" id="inp-idx-dup-search" placeholder="Filter by filename or folder path..." value="${esc(idxDupQuery)}" style="flex:1;min-width:210px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;font-size:12.5px;background:var(--surface);color:var(--text);">
+                    </div>
+                    <div style="margin-top:10px;padding:8px 12px;border-radius:8px;background:${idxDupKeepDualBackup ? '#f0fdfa' : '#f8fafc'};border:1px solid ${idxDupKeepDualBackup ? '#5eead4' : 'var(--border)'};display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                      <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:${idxDupKeepDualBackup ? '#115e59' : 'var(--text)'};">
+                        <input type="checkbox" id="chk-idx-dual-backup" ${idxDupKeepDualBackup ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;accent-color:#0d9488;">
+                        <span><strong>🛡️ Keep 1 NAS/PC Copy + 1 Cloud Copy</strong> <span style="font-weight:400;">— When a photo exists on both your NAS/PC and Cloud (Google Drive / OneDrive), protect 1 copy in each place so a NAS failure never loses your only copy.</span></span>
+                      </label>
                     </div>
                   </div>
                   <div id="idx-dup-thumb-banner" style="display:none;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;margin-bottom:12px;font-size:12.5px;color:#1e3a8a;flex-wrap:wrap;"></div>
@@ -8163,8 +8673,39 @@
                 }
                 const srcWsBtn = host.querySelector('#btn-dup-src-workspace');
                 if (srcWsBtn) srcWsBtn.onclick = () => { dupSourceTab = 'workspace'; render(); };
+                const backupMastersBtn = host.querySelector('#btn-idx-backup-masters');
+                if (backupMastersBtn) backupMastersBtn.onclick = () => { if (typeof openConsolidatePhotosModal === 'function') openConsolidatePhotosModal(); };
+                const dualBackupChk = host.querySelector('#chk-idx-dual-backup');
+                if (dualBackupChk) {
+                  dualBackupChk.onchange = () => {
+                    saveIdxDupKeepDualBackup(dualBackupChk.checked);
+                    render();
+                  };
+                }
                 const syncCleanupBtn = host.querySelector('#btn-idx-dup-drive-sync');
                 if (syncCleanupBtn) syncCleanupBtn.onclick = () => { if (typeof openDriveSyncModal === 'function') openDriveSyncModal(); };
+
+                const isDiskSource = (s) => s === 'nas' || s === 'local';
+                const isCloudSource = (s) => s === 'gdrive' || s === 'onedrive' || s === 'gphotos';
+                const getProtectedBackupIdx = (g) => {
+                  if (!idxDupKeepDualBackup || !g || !Array.isArray(g.items) || g.items.length < 2) return -1;
+                  const masterSrc = g.items[0].source;
+                  if (isDiskSource(masterSrc)) {
+                    const gdIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'gdrive');
+                    if (gdIdx > 0) return gdIdx;
+                    const odIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'onedrive');
+                    if (odIdx > 0) return odIdx;
+                    const gpIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'gphotos');
+                    return gpIdx > 0 ? gpIdx : -1;
+                  }
+                  if (isCloudSource(masterSrc)) {
+                    const nasIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'nas');
+                    if (nasIdx > 0) return nasIdx;
+                    const locIdx = g.items.findIndex((it, idx) => idx > 0 && it.source === 'local');
+                    return locIdx > 0 ? locIdx : -1;
+                  }
+                  return -1;
+                };
 
                 const loadedLookup = typeof buildLoadedPhotoLookup === 'function' ? buildLoadedPhotoLookup(items) : null;
                 const resultsEl = host.querySelector('#idx-dup-results');
@@ -8173,7 +8714,12 @@
                 const allCopyByRecKey = new Map();
                 for (let gi = 0; gi < idxStats.duplicateGroups.length; gi++) {
                   const grp = idxStats.duplicateGroups[gi];
+                  const protIdx = getProtectedBackupIdx(grp);
                   for (let ci = 1; ci < grp.items.length; ci++) {
+                    if (ci === protIdx) {
+                      selectedIdxDupKeys.delete(grp.items[ci].recKey);
+                      continue;
+                    }
                     allCopyByRecKey.set(grp.items[ci].recKey, grp.items[ci]);
                   }
                 }
@@ -8222,8 +8768,13 @@
                   const start = (idxDupPage - 1) * PER_PAGE;
                   const pageGroups = filtered.slice(start, start + PER_PAGE);
                   const zoomMetaList = [];
-                  const pageCopyCount = pageGroups.reduce((acc, g) => acc + Math.max(0, g.items.length - 1), 0);
-                  const filteredCopyCount = filtered.reduce((acc, g) => acc + Math.max(0, g.items.length - 1), 0);
+                  const getActionableCopies = (g) => {
+                    if (!g || !Array.isArray(g.items) || g.items.length < 2) return [];
+                    const protIdx = getProtectedBackupIdx(g);
+                    return g.items.filter((_, idx) => idx > 0 && idx !== protIdx);
+                  };
+                  const pageCopyCount = pageGroups.reduce((acc, g) => acc + getActionableCopies(g).length, 0);
+                  const filteredCopyCount = filtered.reduce((acc, g) => acc + getActionableCopies(g).length, 0);
                   const selCount = selectedIdxDupKeys.size;
 
                   const bulkBarHtml = `
@@ -8255,12 +8806,16 @@
                   const localThumbJobs = new Map();
                   const cardsHtml = pageGroups.map((g, gIdx) => {
                     const MAX_INLINE_COPIES = 12;
+                    const protectedIdx = getProtectedBackupIdx(g);
+                    const hasDiskCopy = g.items.some((x) => isDiskSource(x.source));
+                    const hasCloudCopy = g.items.some((x) => isCloudSource(x.source));
                     const isExpanded = expandedIdxDupGroups.has(g.key);
                     const visibleItems = isExpanded ? g.items : g.items.slice(0, MAX_INLINE_COPIES);
                     const hiddenCount = Math.max(0, g.items.length - visibleItems.length);
                     const copiesHtml = visibleItems.map((it, cIdx) => {
                       const isMaster = cIdx === 0;
-                      const isChecked = !isMaster && selectedIdxDupKeys.has(it.recKey);
+                      const isProtectedBackup = !isMaster && cIdx === protectedIdx;
+                      const isChecked = !isMaster && !isProtectedBackup && selectedIdxDupKeys.has(it.recKey);
                       let thumbSrc = '';
                       let isDrive = it.source === 'gdrive';
                       let isOneDrive = false;
@@ -8296,22 +8851,32 @@
                       const dateStr = it.lastModified ? new Date(it.lastModified).toISOString().slice(0, 10) : '';
                       const cardBorder = isMaster
                         ? '2px solid #22c55e'
-                        : (isChecked ? '2px solid #2563eb' : '1px solid var(--border)');
+                        : (isProtectedBackup ? '2px solid #0d9488' : (isChecked ? '2px solid #2563eb' : '1px solid var(--border)'));
                       const cardBg = isMaster
                         ? 'var(--surface)'
-                        : (isChecked ? '#eff6ff' : 'var(--raised)');
+                        : (isProtectedBackup ? '#f0fdfa' : (isChecked ? '#eff6ff' : 'var(--raised)'));
+                      const backupPillLabel = isCloudSource(it.source)
+                        ? 'Cloud Backup'
+                        : (it.source === 'nas' ? 'NAS Backup' : 'PC Backup');
+                      const masterSafetyPill = (hasDiskCopy && hasCloudCopy)
+                        ? '<span class="pill pos" style="font-size:10.5px;">✓ In NAS/PC + Cloud</span>'
+                        : (hasDiskCopy
+                          ? '<span class="pill warn" style="font-size:10.5px;" title="No cloud backup copy indexed yet">⚠️ Disk/NAS Only</span>'
+                          : '<span class="pill info" style="font-size:10.5px;" title="No local/NAS backup copy indexed yet">☁️ Cloud Only</span>');
                       return `
-                        <div ${!isMaster ? `data-copy-card-key="${esc(it.recKey)}"` : ''} style="border:${cardBorder};border-radius:8px;padding:10px;background:${cardBg};display:flex;flex-direction:column;justify-content:space-between;gap:8px;transition:border-color 0.12s,background 0.12s;">
+                        <div ${(!isMaster && !isProtectedBackup) ? `data-copy-card-key="${esc(it.recKey)}"` : ''} style="border:${cardBorder};border-radius:8px;padding:10px;background:${cardBg};display:flex;flex-direction:column;justify-content:space-between;gap:8px;transition:border-color 0.12s,background 0.12s;">
                           <div style="display:flex;flex-direction:column;gap:8px;">
                             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                               ${isMaster ? `
                                 <span class="pill pos" style="font-size:11px;font-weight:700;">★ Keep (Master)</span>
+                              ` : (isProtectedBackup ? `
+                                <span class="pill pos" style="font-size:11px;font-weight:700;background:#ccfbf1;color:#115e59;border:1px solid #5eead4;" title="Protected by Dual-Location Backup Protection so you keep 1 copy on disk/NAS and 1 in Cloud">🛡️ Keep (${esc(backupPillLabel)})</span>
                               ` : `
                                 <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;" title="Check to include in Move Selected / Delete Selected">
                                   <input type="checkbox" class="idx-dup-copy-chk" data-rec-key="${esc(it.recKey)}" data-group-key="${esc(g.key)}" ${isChecked ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;accent-color:#dc2626;">
                                   <span class="pill warn" style="font-size:11px;font-weight:700;">⚠️ Copy #${cIdx}</span>
                                 </label>
-                              `}
+                              `)}
                               <span class="pill neu" style="font-size:10.5px;">${fmtSourceBadge(it.source)}</span>
                             </div>
                             <div data-idx-zoom="${zoomIdx}" style="height:140px;border-radius:6px;background:#0f172a;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;" title="Click to view full size">
@@ -8332,16 +8897,21 @@
                               <div class="mono muted" style="font-size:11px;margin-top:2px;">${fmtBytes(it.size)}${dateStr ? ` · ${dateStr}` : ''}</div>
                             </div>
                           </div>
-                          ${!isMaster ? `
+                          ${isMaster ? `
+                            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--border);">
+                              ${masterSafetyPill}
+                              <button class="btn sm primary" type="button" data-backup-idx-master="${gIdx}" style="font-size:11px;padding:3px 8px;" title="Save a backup copy of this ★ Master photo to Google Drive, OneDrive, iCloud, or NAS">☁️ Save Master Copy...</button>
+                            </div>` : `
                             <div style="display:flex;gap:5px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--border);">
                               <button class="btn sm" type="button" data-swap-idx-master="${esc(g.key)}" data-swap-rec="${esc(it.recKey)}" style="font-size:11px;padding:3px 7px;" title="Keep this file as the master instead">★ Make Master</button>
                               <button class="btn sm" type="button" data-move-idx-item="${gIdx}:${cIdx}" style="font-size:11px;padding:3px 7px;" title="Move to _Duplicates_Review / Trash">📁 Review</button>
                               <button class="btn sm danger" type="button" data-del-idx-item="${gIdx}:${cIdx}" style="font-size:11px;padding:3px 7px;" title="Permanently delete this duplicate file from disk / Drive">🗑️ Delete</button>
-                            </div>` : ''}
+                            </div>`}
                         </div>`;
                     }).join('');
 
-                    const copyCountLbl = g.items.length - 1;
+                    const actionableCopies = getActionableCopies(g);
+                    const copyCountLbl = actionableCopies.length;
                     const copyCountFormatted = copyCountLbl.toLocaleString();
                     const copyWord = copyCountLbl === 1 ? 'Copy' : 'Copies';
                     return `
@@ -8357,12 +8927,16 @@
                             <div class="muted" style="font-size:12px;margin-top:2px;">${esc(g.reason)}</div>
                           </div>
                           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;padding:4px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border);" title="Check or uncheck all ${copyCountFormatted} duplicate ${copyWord.toLowerCase()} in this group">
-                              <input type="checkbox" class="idx-dup-group-chk" data-group-key="${esc(g.key)}" style="width:15px;height:15px;cursor:pointer;accent-color:#2563eb;">
-                              <span>Select ${copyCountFormatted} ${copyWord.toLowerCase()}</span>
-                            </label>
-                            <button class="btn sm" type="button" data-move-idx-group="${gIdx}" title="Move ${copyCountLbl === 1 ? 'the 1 duplicate copy' : `all ${copyCountFormatted} duplicate copies`} in this group to _Duplicates_Review / Trash (keeps ★ Master; ignores individual checkboxes)">📁 Move ${copyCountLbl === 1 ? '1 Copy' : `All ${copyCountFormatted} Copies`} to Review</button>
-                            <button class="btn sm danger" type="button" data-del-idx-group="${gIdx}" title="Permanently delete ${copyCountLbl === 1 ? 'the 1 duplicate copy' : `all ${copyCountFormatted} duplicate copies`} in this group from disk / Drive (keeps ★ Master; ignores individual checkboxes)">🗑️ Delete ${copyCountLbl === 1 ? '1 Copy' : `All ${copyCountFormatted} Copies`} Permanently</button>
+                            ${copyCountLbl === 0 ? `
+                              <span class="pill pos" style="font-size:11.5px;font-weight:600;background:#ccfbf1;color:#115e59;border:1px solid #5eead4;">🛡️ Keeping 1 Disk + 1 Cloud Copy</span>
+                            ` : `
+                              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;padding:4px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border);" title="Check or uncheck all ${copyCountFormatted} extra duplicate ${copyWord.toLowerCase()} in this group${protectedIdx > 0 ? ' (keeps ★ Master + protected Backup copy)' : ''}">
+                                <input type="checkbox" class="idx-dup-group-chk" data-group-key="${esc(g.key)}" style="width:15px;height:15px;cursor:pointer;accent-color:#2563eb;">
+                                <span>Select ${copyCountFormatted} ${copyWord.toLowerCase()}</span>
+                              </label>
+                              <button class="btn sm" type="button" data-move-idx-group="${gIdx}" title="Move ${copyCountLbl === 1 ? 'the 1 extra duplicate copy' : `all ${copyCountFormatted} extra duplicate copies`} in this group to _Duplicates_Review / Trash (keeps ★ Master${protectedIdx > 0 ? ' + protected Backup copy' : ''})">📁 Move ${copyCountLbl === 1 ? '1 Copy' : `All ${copyCountFormatted} Copies`} to Review</button>
+                              <button class="btn sm danger" type="button" data-del-idx-group="${gIdx}" title="Permanently delete ${copyCountLbl === 1 ? 'the 1 extra duplicate copy' : `all ${copyCountFormatted} extra duplicate copies`} in this group from disk / Drive (keeps ★ Master${protectedIdx > 0 ? ' + protected Backup copy' : ''})">🗑️ Delete ${copyCountLbl === 1 ? '1 Copy' : `All ${copyCountFormatted} Copies`} Permanently</button>
+                            `}
                             <button class="btn sm" type="button" data-ignore-idx-dup="${esc(g.key)}" title="Hide this group from duplicate warnings">✓ Keep All (Not Duplicate)</button>
                           </div>
                         </div>
@@ -8371,7 +8945,7 @@
                         </div>
                         ${hiddenCount > 0 ? `
                           <div style="padding:8px 14px;background:var(--raised);border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;">
-                            <span class="muted">Showing ${visibleItems.length} of ${g.items.length.toLocaleString()} copies (${hiddenCount.toLocaleString()} more identical copies hidden — group checkboxes &amp; buttons above act on all ${copyCountLbl.toLocaleString()} duplicate copies).</span>
+                            <span class="muted">Showing ${visibleItems.length} of ${g.items.length.toLocaleString()} copies (${hiddenCount.toLocaleString()} more identical copies hidden — group checkboxes &amp; buttons above act on all ${copyCountLbl.toLocaleString()} extra duplicate ${copyWord.toLowerCase()}).</span>
                             <button class="btn sm" type="button" data-expand-idx-group="${esc(g.key)}">Show all ${g.items.length.toLocaleString()} copies</button>
                           </div>` : ''}
                       </div>`;
@@ -8403,10 +8977,11 @@
                       let pageTotal = 0;
                       let pageChecked = 0;
                       pageGroups.forEach((g) => {
-                        for (let ci = 1; ci < g.items.length; ci++) {
-                          pageTotal++;
-                          if (selectedIdxDupKeys.has(g.items[ci].recKey)) pageChecked++;
-                        }
+                        const actCopies = getActionableCopies(g);
+                        pageTotal += actCopies.length;
+                        actCopies.forEach((c) => {
+                          if (selectedIdxDupKeys.has(c.recKey)) pageChecked++;
+                        });
                       });
                       selPageBtn.textContent = (pageTotal > 0 && pageChecked === pageTotal)
                         ? `☐ Unselect Page (${pageTotal.toLocaleString()})`
@@ -8416,11 +8991,12 @@
                       const gk = gChk.getAttribute('data-group-key');
                       const grp = pageGroups.find((x) => x.key === gk);
                       if (!grp) return;
-                      const tot = Math.max(0, grp.items.length - 1);
+                      const actCopies = getActionableCopies(grp);
+                      const tot = actCopies.length;
                       let chk = 0;
-                      for (let ci = 1; ci < grp.items.length; ci++) {
-                        if (selectedIdxDupKeys.has(grp.items[ci].recKey)) chk++;
-                      }
+                      actCopies.forEach((c) => {
+                        if (selectedIdxDupKeys.has(c.recKey)) chk++;
+                      });
                       gChk.checked = tot > 0 && chk === tot;
                       gChk.indeterminate = chk > 0 && chk < tot;
                     });
@@ -8448,12 +9024,12 @@
                       if (!grp) return;
                       const want = gChk.checked;
                       const recKeysInGroup = new Set();
-                      for (let ci = 1; ci < grp.items.length; ci++) {
-                        const rk = grp.items[ci].recKey;
+                      getActionableCopies(grp).forEach((c) => {
+                        const rk = c.recKey;
                         recKeysInGroup.add(rk);
                         if (want) selectedIdxDupKeys.add(rk);
                         else selectedIdxDupKeys.delete(rk);
-                      }
+                      });
                       resultsEl.querySelectorAll('.idx-dup-copy-chk').forEach((cEl) => {
                         const rk = cEl.getAttribute('data-rec-key');
                         if (recKeysInGroup.has(rk)) cEl.checked = want;
@@ -8465,7 +9041,7 @@
                   const collectCopies = (groups) => {
                     const out = [];
                     groups.forEach((g) => {
-                      for (let k = 1; k < g.items.length; k++) out.push(g.items[k]);
+                      getActionableCopies(g).forEach((c) => out.push(c));
                     });
                     return out;
                   };
@@ -8513,16 +9089,27 @@
                   const btnDelAll = resultsEl.querySelector('#btn-idx-del-all');
                   if (btnDelAll) btnDelAll.onclick = () => executeIndexedDuplicateAction(collectCopies(filtered), 'delete', { label: 'all filtered groups' });
 
+                  resultsEl.querySelectorAll('[data-backup-idx-master]').forEach((b) => {
+                    b.onclick = () => {
+                      const g = pageGroups[Number(b.getAttribute('data-backup-idx-master'))];
+                      if (g && g.master && typeof openConsolidatePhotosModal === 'function') {
+                        openConsolidatePhotosModal({
+                          customItems: [g.master],
+                          customTitle: `Save Backup Copy of ★ Master: ${g.master.name}`
+                        });
+                      }
+                    };
+                  });
                   resultsEl.querySelectorAll('[data-move-idx-group]').forEach((b) => {
                     b.onclick = () => {
                       const g = pageGroups[Number(b.getAttribute('data-move-idx-group'))];
-                      if (g) executeIndexedDuplicateAction(g.items.slice(1), 'review', { label: g.master.name });
+                      if (g) executeIndexedDuplicateAction(getActionableCopies(g), 'review', { label: g.master.name });
                     };
                   });
                   resultsEl.querySelectorAll('[data-del-idx-group]').forEach((b) => {
                     b.onclick = () => {
                       const g = pageGroups[Number(b.getAttribute('data-del-idx-group'))];
-                      if (g) executeIndexedDuplicateAction(g.items.slice(1), 'delete', { label: g.master.name });
+                      if (g) executeIndexedDuplicateAction(getActionableCopies(g), 'delete', { label: g.master.name });
                     };
                   });
                   resultsEl.querySelectorAll('[data-move-idx-item]').forEach((b) => {
@@ -26976,7 +27563,7 @@
         };
       })();
 
-      function openConsolidatePhotosModal() {
+      function openConsolidatePhotosModal(modalOpts = {}) {
         const srcList = [
           { key: 'gdrive', label: '☁️ Google Drive', count: Array.isArray(photoLibraryIndex.gdrive) ? photoLibraryIndex.gdrive.length : 0 },
           { key: 'onedrive', label: '🟦 Microsoft OneDrive', count: Array.isArray(photoLibraryIndex.onedrive) ? photoLibraryIndex.onedrive.length : 0 },
@@ -26985,8 +27572,28 @@
           { key: 'gphotos', label: '📷 Google Photos', count: Array.isArray(photoLibraryIndex.gphotos) ? photoLibraryIndex.gphotos.length : 0 }
         ].filter((s) => s.count > 0);
 
+        const rawCustomItems = Array.isArray(modalOpts && modalOpts.customItems) ? modalOpts.customItems : [];
+        const customMasterItems = rawCustomItems
+          .filter((it) => it && it.rec && it.name)
+          .map((it) => ({
+            recKey: it.recKey || `${it.source || 'local'}:${it.rec.cloudId || it.rec.id || it.name}`,
+            source: it.source || 'local',
+            rec: { ...it.rec, source: it.source || 'local' },
+            name: it.name,
+            path: it.path || it.source || '',
+            size: Number(it.size) || 0,
+            lastModified: Number(it.lastModified) || 0,
+            md5: String(it.md5 || (it.rec && it.rec.md5Checksum) || '').trim().toLowerCase()
+          }));
+        let useCustomItemsMode = customMasterItems.length > 0;
+        const customTitleText = (modalOpts && modalOpts.customTitle) || '';
+        const { winUser: detectedWinUser } = typeof detectGlobalWinProfileRoots === 'function' ? detectGlobalWinProfileRoots() : { winUser: '' };
+        const suggestedIcloudPath = detectedWinUser ? `C:\\Users\\${detectedWinUser}\\iCloudDrive` : '%USERPROFILE%\\iCloudDrive';
+
         let destDirHandle = null;
         let savedDestHandle = null;
+        let icDirHandle = null;
+        let savedIcHandle = null;
         let running = false;
         let paused = false;
         let stopRequested = false;
@@ -27026,18 +27633,26 @@
           <div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;max-width:780px;width:100%;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,0.32);overflow:hidden;">
             <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;">
               <div>
-                <h2 style="font-size:17px;font-weight:700;margin:0;">📦 Consolidate Unique Photos (Copy / Move Utility)</h2>
-                <p class="muted" style="font-size:12px;margin:2px 0 0;">Transfer ONLY unique master photos — automatically skipping duplicate copies — to Google Drive (Google Cloud), your NAS / folder, or both.</p>
+                <h2 style="font-size:17px;font-weight:700;margin:0;">${useCustomItemsMode && customTitleText ? `🛡️ ${esc(customTitleText)}` : '📦 Consolidate &amp; Back Up Unique Master Photos'}</h2>
+                <p class="muted" style="font-size:12px;margin:2px 0 0;">Save a safe copy of your unique ★ Master photos to your NAS, Google Drive, Microsoft OneDrive, and/or Apple iCloud.</p>
               </div>
               <button type="button" class="btn-close-prominent" id="con-close">✕ Close</button>
             </div>
             <div style="padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
-              ${srcList.length === 0 ? `
+              ${(srcList.length === 0 && !useCustomItemsMode) ? `
                 <div style="padding:18px;border:1px dashed #cbd5e1;border-radius:10px;text-align:center;color:#475569;font-size:13.5px;">
                   No scanned sources indexed yet. First scan your Computer folder, Cloud accounts, or NAS in Step 1, then open this utility to consolidate all unique photos.
                 </div>
               ` : `
-                <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;">
+                <div id="con-custom-banner" ${useCustomItemsMode ? '' : 'hidden'} style="background:#eff6ff;border:1.5px solid #93c5fd;border-radius:10px;padding:10px 12px;display:${useCustomItemsMode ? 'flex' : 'none'};align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <div style="font-size:12.5px;color:#1e3a8a;line-height:1.45;">
+                    ${useCustomItemsMode
+                      ? `<strong>★ Backing up ${customMasterItems.length === 1 ? `"${esc(customMasterItems[0].name)}" (${fmtBytes(customMasterItems[0].size)} · currently on ${esc(customMasterItems[0].source === 'nas' ? (photoLibraryIndex.nasLabel || 'NAS') : (customMasterItems[0].source === 'gdrive' ? 'Google Drive' : (customMasterItems[0].source === 'onedrive' ? 'OneDrive' : (customMasterItems[0].source === 'gphotos' ? 'Google Photos' : 'Local Folder'))))})` : `${customMasterItems.length.toLocaleString()} Selected ★ Master Photos`}</strong><br><span style="font-size:11.5px;">Your original ★ Master stays untouched. Pick any destination(s) below (Google Drive, OneDrive, iCloud Drive, or NAS).</span>`
+                      : ''}
+                  </div>
+                  ${srcList.length > 0 ? `<button type="button" class="btn sm" id="btn-con-switch-all">📚 Switch to All Unique ★ Masters Across Library</button>` : ''}
+                </div>
+                <div id="con-src-section" style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;${useCustomItemsMode ? 'display:none;' : ''}">
                   <div style="font-size:12.5px;font-weight:700;color:#0f172a;margin-bottom:6px;">1. Source Libraries to Include:</div>
                   <div style="display:flex;gap:10px;flex-wrap:wrap;">
                     ${srcList.map((s) => `
@@ -27094,11 +27709,11 @@
                   </div>
 
                   <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
-                    <div style="font-size:12.5px;font-weight:700;color:#0f172a;">3. Destinations (Pick 1 or Both):</div>
+                    <div style="font-size:12.5px;font-weight:700;color:#0f172a;">3. Destinations (Pick Any Combination — e.g. NAS + Cloud):</div>
                     <div style="border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;background:#ffffff;display:flex;flex-direction:column;gap:6px;">
                       <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer;">
                         <input type="checkbox" id="con-dest-nas-chk" checked style="width:15px;height:15px;accent-color:#2563eb;">
-                        <span>🖥️ NAS / Local Folder</span>
+                        <span>🖥️ NAS / Local Backup Folder</span>
                       </label>
                       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                         <button type="button" class="btn sm primary" id="btn-con-pick-nas">Pick NAS / Folder...</button>
@@ -27117,6 +27732,41 @@
                         <input type="checkbox" id="con-skip-already-gd" checked style="width:14px;height:14px;accent-color:#2563eb;">
                         <span>Skip photos whose ★ Master already lives in Google Drive</span>
                       </label>
+                    </div>
+                    <div style="border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;background:#ffffff;display:flex;flex-direction:column;gap:6px;">
+                      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer;">
+                        <input type="checkbox" id="con-dest-od-chk" style="width:15px;height:15px;accent-color:#2563eb;">
+                        <span>🟦 Microsoft OneDrive (Microsoft Cloud)</span>
+                      </label>
+                      <input type="text" id="inp-con-od-folder" value="Family_History_Unique_Master" placeholder="Destination folder name in OneDrive" style="width:100%;padding:5px 8px;border:1px solid var(--control);border-radius:6px;font-size:12px;">
+                      <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#334155;cursor:pointer;">
+                        <input type="checkbox" id="con-skip-already-od" checked style="width:14px;height:14px;accent-color:#2563eb;">
+                        <span>Skip photos whose ★ Master already lives in OneDrive</span>
+                      </label>
+                    </div>
+                    <div style="border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;background:#ffffff;display:flex;flex-direction:column;gap:6px;">
+                      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer;">
+                        <input type="checkbox" id="con-dest-ic-chk" style="width:15px;height:15px;accent-color:#2563eb;">
+                        <span>🍎 Apple iCloud Drive</span>
+                      </label>
+                      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                        <button type="button" class="btn sm" id="btn-con-pick-ic">Pick iCloud Drive Folder...</button>
+                        <button type="button" class="btn sm" id="btn-con-ic-copy-path" title="Copy your iCloud Drive folder path to paste into File Explorer">📋 Copy Path</button>
+                        <span id="con-dest-ic-lbl" class="muted" style="font-size:11.5px;">Not selected yet</span>
+                        <span id="con-dest-ic-actions" style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;"></span>
+                      </div>
+                      <input type="text" id="inp-con-ic-folder" value="Family_History_Unique_Master" placeholder="Subfolder inside iCloud Drive" style="width:100%;padding:5px 8px;border:1px solid var(--control);border-radius:6px;font-size:12px;">
+                      <div style="font-size:11px;color:#475569;line-height:1.4;">
+                        If iCloud for Windows is installed, pick <code>${esc(suggestedIcloudPath)}</code> so files sync straight to iCloud. No iCloud app? Use:
+                      </div>
+                      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                        <button type="button" class="btn sm" id="btn-con-ic-web-export" title="Download selected Master photo(s) (or a ZIP up to 50 photos) so you can drag them into icloud.com">⬇️ Download for iCloud.com Upload</button>
+                        <span id="con-ic-web-links" style="display:none;gap:6px;font-size:11px;">
+                          <a href="https://www.icloud.com/iclouddrive/" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:600;">Open iCloud Drive ↗</a>
+                          <a href="https://www.icloud.com/photos/" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:600;">Open iCloud Photos ↗</a>
+                        </span>
+                      </div>
+                      <div id="con-dest-ic-err" hidden style="font-size:11.5px;color:#991b1b;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:5px 8px;"></div>
                     </div>
                   </div>
                 </div>
@@ -27187,8 +27837,11 @@
         };
         overlay.querySelector('#con-close').onclick = closeModal;
         attachSafeBackdropClose(overlay, () => { if (!running) closeModal(); });
-        if (srcList.length === 0) return;
+        if (srcList.length === 0 && !useCustomItemsMode) return;
 
+        const customBannerEl = overlay.querySelector('#con-custom-banner');
+        const srcSectionEl = overlay.querySelector('#con-src-section');
+        const switchAllBtn = overlay.querySelector('#btn-con-switch-all');
         const planBannerEl = overlay.querySelector('#con-plan-banner');
         const skipDupsChk = overlay.querySelector('#con-skip-dups');
         const skipShotsChk = overlay.querySelector('#con-skip-shots');
@@ -27204,6 +27857,18 @@
         const destGdChk = overlay.querySelector('#con-dest-gd-chk');
         const gdFolderInp = overlay.querySelector('#inp-con-gd-folder');
         const skipAlreadyGdChk = overlay.querySelector('#con-skip-already-gd');
+        const destOdChk = overlay.querySelector('#con-dest-od-chk');
+        const odFolderInp = overlay.querySelector('#inp-con-od-folder');
+        const skipAlreadyOdChk = overlay.querySelector('#con-skip-already-od');
+        const destIcChk = overlay.querySelector('#con-dest-ic-chk');
+        const pickIcBtn = overlay.querySelector('#btn-con-pick-ic');
+        const icCopyPathBtn = overlay.querySelector('#btn-con-ic-copy-path');
+        const destIcLbl = overlay.querySelector('#con-dest-ic-lbl');
+        const destIcActions = overlay.querySelector('#con-dest-ic-actions');
+        const icFolderInp = overlay.querySelector('#inp-con-ic-folder');
+        const icWebExportBtn = overlay.querySelector('#btn-con-ic-web-export');
+        const icWebLinksEl = overlay.querySelector('#con-ic-web-links');
+        const destIcErr = overlay.querySelector('#con-dest-ic-err');
         const startBtn = overlay.querySelector('#btn-con-start');
         const pauseBtn = overlay.querySelector('#btn-con-pause');
         const stopBtn = overlay.querySelector('#btn-con-stop');
@@ -27250,7 +27915,12 @@
               destNas: Boolean(destNasChk && destNasChk.checked),
               destGd: Boolean(destGdChk && destGdChk.checked),
               gdFolder: gdFolderInp ? gdFolderInp.value : 'Family_History_Unique_Master',
-              skipAlreadyGd: Boolean(skipAlreadyGdChk && skipAlreadyGdChk.checked)
+              skipAlreadyGd: Boolean(skipAlreadyGdChk && skipAlreadyGdChk.checked),
+              destOd: Boolean(destOdChk && destOdChk.checked),
+              odFolder: odFolderInp ? odFolderInp.value : 'Family_History_Unique_Master',
+              skipAlreadyOd: Boolean(skipAlreadyOdChk && skipAlreadyOdChk.checked),
+              destIc: Boolean(destIcChk && destIcChk.checked),
+              icFolder: icFolderInp ? icFolderInp.value : 'Family_History_Unique_Master'
             }));
           } catch (_) {}
         };
@@ -27270,7 +27940,7 @@
             if (Array.isArray(p.expandedLocalRoots)) {
               p.expandedLocalRoots.forEach((k) => { if (typeof k === 'string' && k) expandedLocalRoots.add(k); });
             }
-            if (Array.isArray(p.uncheckedSources)) {
+            if (!useCustomItemsMode && Array.isArray(p.uncheckedSources)) {
               const unchkSet = new Set(p.uncheckedSources);
               overlay.querySelectorAll('.con-src-chk').forEach((chk) => {
                 chk.checked = !unchkSet.has(chk.value);
@@ -27279,7 +27949,7 @@
             if (typeof p.skipDuplicates === 'boolean' && skipDupsChk) skipDupsChk.checked = p.skipDuplicates;
             if (typeof p.skipScreenshots === 'boolean' && skipShotsChk) skipShotsChk.checked = p.skipScreenshots;
             if (typeof p.reverifyDest === 'boolean' && reverifyDestChk) reverifyDestChk.checked = p.reverifyDest;
-            if (typeof p.actionMode === 'string' && modeSel && Array.from(modeSel.options).some((o) => o.value === p.actionMode)) {
+            if (!useCustomItemsMode && typeof p.actionMode === 'string' && modeSel && Array.from(modeSel.options).some((o) => o.value === p.actionMode)) {
               modeSel.value = p.actionMode;
             }
             if (typeof p.layoutMode === 'string' && layoutSel && Array.from(layoutSel.options).some((o) => o.value === p.layoutMode)) {
@@ -27292,6 +27962,11 @@
             if (typeof p.destGd === 'boolean' && destGdChk) destGdChk.checked = p.destGd;
             if (typeof p.gdFolder === 'string' && p.gdFolder.trim() && gdFolderInp) gdFolderInp.value = p.gdFolder;
             if (typeof p.skipAlreadyGd === 'boolean' && skipAlreadyGdChk) skipAlreadyGdChk.checked = p.skipAlreadyGd;
+            if (typeof p.destOd === 'boolean' && destOdChk) destOdChk.checked = p.destOd;
+            if (typeof p.odFolder === 'string' && p.odFolder.trim() && odFolderInp) odFolderInp.value = p.odFolder;
+            if (typeof p.skipAlreadyOd === 'boolean' && skipAlreadyOdChk) skipAlreadyOdChk.checked = p.skipAlreadyOd;
+            if (typeof p.destIc === 'boolean' && destIcChk) destIcChk.checked = p.destIc;
+            if (typeof p.icFolder === 'string' && p.icFolder.trim() && icFolderInp) icFolderInp.value = p.icFolder;
           } catch (_) {}
         };
 
@@ -28098,7 +28773,27 @@
           return null;
         };
 
+        const buildCustomPlanObj = () => {
+          const bySource = { gdrive: 0, onedrive: 0, local: 0, nas: 0, gphotos: 0 };
+          let totalBytes = 0;
+          for (let i = 0; i < customMasterItems.length; i++) {
+            const it = customMasterItems[i];
+            bySource[it.source] = (bySource[it.source] || 0) + 1;
+            totalBytes += Number(it.size) || 0;
+          }
+          return {
+            uniqueItems: customMasterItems,
+            totalScanned: customMasterItems.length,
+            duplicateCopiesSkipped: 0,
+            screenshotsSkipped: 0,
+            folderSkippedCount: 0,
+            totalBytes,
+            bySource
+          };
+        };
+
         const getRawPlan = () => {
+          if (useCustomItemsMode) return buildCustomPlanObj();
           const sources = {};
           overlay.querySelectorAll('.con-src-chk').forEach((chk) => {
             sources[chk.value] = Boolean(chk.checked);
@@ -28114,6 +28809,7 @@
         };
 
         const getCurrentPlan = () => {
+          if (useCustomItemsMode) return buildCustomPlanObj();
           const sources = {};
           overlay.querySelectorAll('.con-src-chk').forEach((chk) => {
             sources[chk.value] = Boolean(chk.checked);
@@ -29087,10 +29783,12 @@
           return `${(entry && entry.source) || ''}|${loc}|${Number(entry && entry.size) || 0}|${Number(entry && entry.lastModified) || 0}|${(entry && entry.md5) || ''}`;
         };
 
-        const getConsolidateCkptKey = (useNas, nasHandle, useGd, gdFolder, layoutMode) => {
+        const getConsolidateCkptKey = (useNas, nasHandle, useGd, gdFolder, layoutMode, useOd = false, odFolder = '', useIc = false, icHandle = null, icFolder = '') => {
           const parts = [];
           if (useNas) parts.push(`nas:${safeSeg((nasHandle && nasHandle.name) || 'nas_dest', 'nas_dest').toLowerCase()}`);
           if (useGd) parts.push(`gd:${safeSeg(gdFolder || 'Family_History_Unique_Master', 'Family_History_Unique_Master').toLowerCase()}`);
+          if (useOd) parts.push(`od:${safeSeg(odFolder || 'Family_History_Unique_Master', 'Family_History_Unique_Master').toLowerCase()}`);
+          if (useIc) parts.push(`ic:${safeSeg((icHandle && icHandle.name) || 'icloud_dest', 'icloud_dest').toLowerCase()}_${safeSeg(icFolder || 'root', 'root').toLowerCase()}`);
           return `${CONSOLIDATE_CKPT_PREFIX}${parts.join('|')}::${layoutMode || 'ym'}`;
         };
 
@@ -29138,11 +29836,16 @@
           if (reverifyDest) return new Map();
           const useNas = Boolean(destNasChk && destNasChk.checked);
           const useGd = Boolean(destGdChk && destGdChk.checked);
-          if (!useNas && !useGd) return new Map();
+          const useOd = Boolean(destOdChk && destOdChk.checked);
+          const useIc = Boolean(destIcChk && destIcChk.checked);
+          if (!useNas && !useGd && !useOd && !useIc) return new Map();
           const layoutMode = (layoutSel && layoutSel.value) || 'ym';
           const gdFolder = (gdFolderInp && gdFolderInp.value) || 'Family_History_Unique_Master';
+          const odFolder = (odFolderInp && odFolderInp.value) || 'Family_History_Unique_Master';
+          const icFolder = (icFolderInp && icFolderInp.value) || 'Family_History_Unique_Master';
           const nasTargetHandle = destDirHandle || savedDestHandle;
-          const key = getConsolidateCkptKey(useNas, nasTargetHandle, useGd, gdFolder, layoutMode);
+          const icTargetHandle = icDirHandle || savedIcHandle;
+          const key = getConsolidateCkptKey(useNas, nasTargetHandle, useGd, gdFolder, layoutMode, useOd, odFolder, useIc, icTargetHandle, icFolder);
           if (key === cachedCkptKey && !cachedCkptPromise) return cachedCkptMap;
           if (key === cachedCkptKey && cachedCkptPromise) return await cachedCkptPromise;
           cachedCkptKey = key;
@@ -29159,11 +29862,13 @@
           if (!psTurboBtn || !psImportBtn) return;
           const useNas = Boolean(destNasChk && destNasChk.checked);
           const useGd = Boolean(destGdChk && destGdChk.checked);
+          const useOd = Boolean(destOdChk && destOdChk.checked);
+          const useIc = Boolean(destIcChk && destIcChk.checked);
           let hasDiskSrc = false;
           overlay.querySelectorAll('.con-src-chk').forEach((c) => {
             if (c.checked && (c.value === 'local' || c.value === 'nas')) hasDiskSrc = true;
           });
-          const show = useNas && !useGd && hasDiskSrc;
+          const show = useNas && !useGd && !useOd && !useIc && !useCustomItemsMode && hasDiskSrc;
           psTurboBtn.hidden = !show;
           psImportBtn.hidden = !show;
         };
@@ -29174,10 +29879,19 @@
           syncTurboButtonsVisibility();
         };
         loadConsolidatePrefs();
+        if (useCustomItemsMode && modeSel) modeSel.value = 'copy';
         const onPlanOptionChanged = () => {
           saveConsolidatePrefs();
           refreshPlanAndAccess();
         };
+        if (switchAllBtn) {
+          switchAllBtn.onclick = () => {
+            useCustomItemsMode = false;
+            if (customBannerEl) { customBannerEl.hidden = true; customBannerEl.style.display = 'none'; }
+            if (srcSectionEl) srcSectionEl.style.display = '';
+            refreshPlanAndAccess();
+          };
+        }
         overlay.querySelectorAll('.con-src-chk').forEach((c) => { c.onchange = onPlanOptionChanged; });
         skipDupsChk.onchange = onPlanOptionChanged;
         skipShotsChk.onchange = onPlanOptionChanged;
@@ -29189,6 +29903,11 @@
         destGdChk.onchange = onPlanOptionChanged;
         if (gdFolderInp) gdFolderInp.onchange = onPlanOptionChanged;
         if (skipAlreadyGdChk) skipAlreadyGdChk.onchange = () => saveConsolidatePrefs();
+        if (destOdChk) destOdChk.onchange = onPlanOptionChanged;
+        if (odFolderInp) odFolderInp.onchange = onPlanOptionChanged;
+        if (skipAlreadyOdChk) skipAlreadyOdChk.onchange = () => saveConsolidatePrefs();
+        if (destIcChk) destIcChk.onchange = onPlanOptionChanged;
+        if (icFolderInp) icFolderInp.onchange = onPlanOptionChanged;
         refreshPlanAndAccess();
         Promise.all([
           typeof restoreLocalRootHandleFromDb === 'function' ? restoreLocalRootHandleFromDb() : Promise.resolve(),
@@ -29393,6 +30112,278 @@
           }
         };
 
+        // Apple iCloud Drive folder picker + restore + icloud.com fallback export
+        const setDestIcErr = (msg) => {
+          if (!destIcErr) return;
+          if (!msg) {
+            destIcErr.hidden = true;
+            destIcErr.textContent = '';
+          } else {
+            destIcErr.hidden = false;
+            destIcErr.textContent = msg;
+          }
+        };
+
+        const renderDestIcState = (state, handle = null) => {
+          if (!destIcLbl) return;
+          if (destIcActions) destIcActions.innerHTML = '';
+          if (state === 'granted' && handle) {
+            icDirHandle = handle;
+            savedIcHandle = handle;
+            if (destIcChk) destIcChk.checked = true;
+            destIcLbl.textContent = `✓ ${handle.name}`;
+            destIcLbl.style.color = '#15803d';
+            destIcLbl.style.fontWeight = '700';
+            setDestIcErr('');
+            if (destIcActions) {
+              const clearBtn = document.createElement('button');
+              clearBtn.type = 'button';
+              clearBtn.className = 'btn';
+              clearBtn.style.cssText = 'padding:2px 8px;font-size:11px;';
+              clearBtn.textContent = 'Clear';
+              clearBtn.onclick = async () => {
+                icDirHandle = null;
+                savedIcHandle = null;
+                if (typeof setMetaInDb === 'function') await setMetaInDb(CONSOLIDATE_ICLOUD_DIR_HANDLE_KEY, null);
+                renderDestIcState('none');
+              };
+              destIcActions.appendChild(clearBtn);
+            }
+          } else if (state === 'prompt' && handle) {
+            icDirHandle = null;
+            savedIcHandle = handle;
+            destIcLbl.textContent = `Saved: ${handle.name} (click Allow)`;
+            destIcLbl.style.color = '#92400e';
+            destIcLbl.style.fontWeight = '600';
+            setDestIcErr('');
+            if (destIcActions) {
+              const allowIcBtn = document.createElement('button');
+              allowIcBtn.type = 'button';
+              allowIcBtn.className = 'btn sm primary';
+              allowIcBtn.style.cssText = 'padding:3px 9px;font-size:11.5px;';
+              allowIcBtn.textContent = `🔓 Allow "${handle.name}"`;
+              allowIcBtn.onclick = async () => {
+                allowIcBtn.disabled = true;
+                try {
+                  const perm = await handle.requestPermission({ mode: 'readwrite' });
+                  if (perm === 'granted') renderDestIcState('granted', handle);
+                  else setDestIcErr(`Write permission was declined for "${handle.name}".`);
+                } catch (err) {
+                  setDestIcErr(`Could not reopen "${handle.name}": ${(err && err.message) || err}`);
+                } finally {
+                  allowIcBtn.disabled = false;
+                }
+              };
+              const clearBtn = document.createElement('button');
+              clearBtn.type = 'button';
+              clearBtn.className = 'btn';
+              clearBtn.style.cssText = 'padding:2px 8px;font-size:11px;';
+              clearBtn.textContent = 'Clear';
+              clearBtn.onclick = async () => {
+                icDirHandle = null;
+                savedIcHandle = null;
+                if (typeof setMetaInDb === 'function') await setMetaInDb(CONSOLIDATE_ICLOUD_DIR_HANDLE_KEY, null);
+                renderDestIcState('none');
+              };
+              destIcActions.append(allowIcBtn, clearBtn);
+            }
+          } else {
+            icDirHandle = null;
+            destIcLbl.textContent = 'Not selected yet';
+            destIcLbl.style.color = '';
+            destIcLbl.style.fontWeight = '';
+          }
+          if (!running && (state === 'granted' || state === 'prompt' || state === 'none')) {
+            refreshPlanAndAccess();
+          }
+        };
+
+        if (typeof getMetaFromDb === 'function') {
+          getMetaFromDb(CONSOLIDATE_ICLOUD_DIR_HANDLE_KEY).then(async (restored) => {
+            if (!restored || typeof restored.getDirectoryHandle !== 'function' || icDirHandle) return;
+            try {
+              const perm = typeof restored.queryPermission === 'function'
+                ? await restored.queryPermission({ mode: 'readwrite' })
+                : 'granted';
+              renderDestIcState(perm === 'granted' ? 'granted' : 'prompt', restored);
+            } catch (_) {
+              await setMetaInDb(CONSOLIDATE_ICLOUD_DIR_HANDLE_KEY, null);
+            }
+          }).catch(() => {});
+        }
+
+        if (icCopyPathBtn) {
+          icCopyPathBtn.onclick = () => {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+              navigator.clipboard.writeText(suggestedIcloudPath).then(() => {
+                icCopyPathBtn.textContent = '✓ Copied!';
+                setTimeout(() => { if (icCopyPathBtn.isConnected) icCopyPathBtn.textContent = '📋 Copy Path'; }, 1800);
+              }).catch(() => {});
+            } else {
+              window.prompt('Copy this path into File Explorer:', suggestedIcloudPath);
+            }
+          };
+        }
+
+        if (pickIcBtn) {
+          pickIcBtn.onclick = async () => {
+            if (!window.isSecureContext || typeof window.showDirectoryPicker !== 'function') {
+              setDestIcErr('Picking an iCloud Drive folder requires desktop Chrome or Microsoft Edge over HTTPS.');
+              return;
+            }
+            pickIcBtn.disabled = true;
+            setDestIcErr('');
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+              navigator.clipboard.writeText(suggestedIcloudPath).catch(() => {});
+            }
+            try {
+              let handle = null;
+              try {
+                handle = await window.showDirectoryPicker({ mode: 'readwrite', id: ICLOUD_PICKER_ID });
+              } catch (optErr) {
+                if (optErr && (optErr.name === 'TypeError' || optErr.name === 'DataError')) {
+                  handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+                } else {
+                  throw optErr;
+                }
+              }
+              if (typeof handle.queryPermission === 'function') {
+                let perm = await handle.queryPermission({ mode: 'readwrite' });
+                if (perm !== 'granted' && typeof handle.requestPermission === 'function') {
+                  perm = await handle.requestPermission({ mode: 'readwrite' });
+                }
+                if (perm !== 'granted') {
+                  setDestIcErr(`Write permission was declined for "${handle.name}".`);
+                  return;
+                }
+              }
+              if (typeof setMetaInDb === 'function') {
+                await setMetaInDb(CONSOLIDATE_ICLOUD_DIR_HANDLE_KEY, handle);
+              }
+              saveConsolidatePrefs();
+              renderDestIcState('granted', handle);
+            } catch (err) {
+              if (err && err.name !== 'AbortError') {
+                setDestIcErr((err && err.message) || String(err || 'Could not pick iCloud Drive folder'));
+              }
+            } finally {
+              pickIcBtn.disabled = false;
+            }
+          };
+        }
+
+        if (icWebExportBtn) {
+          icWebExportBtn.onclick = async () => {
+            const plan = getCurrentPlan();
+            const list = plan.uniqueItems || [];
+            if (list.length === 0) {
+              notify('No Master photos selected to download.');
+              return;
+            }
+            if (list.length > 50) {
+              setDestIcErr(`Too many photos (${list.length.toLocaleString()}) for a single browser ZIP download. Install iCloud for Windows and use "Pick iCloud Drive Folder..." above, or back up smaller batches (≤ 50 photos) at a time.`);
+              return;
+            }
+            const hub = window.CloudImportHub;
+            icWebExportBtn.disabled = true;
+            const prevLbl = icWebExportBtn.textContent;
+            setDestIcErr('');
+            try {
+              const winProf = detectWinProfileRoots();
+              const fetchedFiles = [];
+              for (let i = 0; i < list.length; i++) {
+                const entry = list[i];
+                icWebExportBtn.textContent = `Reading ${i + 1} / ${list.length}...`;
+                let f = entry.rec && entry.rec.fileObj ? entry.rec.fileObj : null;
+                if (!f && entry.source === 'gdrive') {
+                  const tok = await ensureGoogleDriveToken(false);
+                  f = await hub.downloadGoogleDriveFile(tok, entry.rec);
+                } else if (!f && entry.source === 'onedrive' && !entry.rec.isLocalDiskCopy && entry.rec.cloudId) {
+                  const tok = await ensureOneDriveReadToken(false);
+                  f = await hub.downloadOneDriveFile(tok, entry.rec);
+                } else if (!f && (entry.source === 'local' || entry.source === 'nas')) {
+                  const info = getSourceFolderInfo(entry.source, entry.rec);
+                  let rootH = getCandidateHandleForGroup(entry.source, info);
+                  if (rootH && typeof rootH.queryPermission === 'function') {
+                    let p = await rootH.queryPermission({ mode: 'read' });
+                    if (p !== 'granted' && typeof rootH.requestPermission === 'function') p = await rootH.requestPermission({ mode: 'read' });
+                    if (p !== 'granted') rootH = null;
+                  }
+                  if (!rootH && _fhpLocalBridge.connected && entry.source === 'local') {
+                    const wp = getRealWindowsFilePath('local', entry.rec, winProf);
+                    const resp = await bridgeFetch(`${_fhpLocalBridge.url}/file?token=${encodeURIComponent(_fhpLocalBridge.token)}&path=${encodeURIComponent(wp)}`);
+                    if (resp.ok) {
+                      const blob = await resp.blob();
+                      f = new File([blob], entry.name, { type: blob.type || 'image/jpeg', lastModified: entry.lastModified || Date.now() });
+                    }
+                  }
+                  if (!f && !rootH) {
+                    const rPath = getRealExplorerPath(entry.source, info, winProf);
+                    if (rPath && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                      navigator.clipboard.writeText(rPath).catch(() => {});
+                    }
+                    rootH = entry.source === 'nas'
+                      ? await pickNasDirectory('read', info ? info.handleKey : '')
+                      : await pickLocalDirectory('read', info, [grantedLocalHandles]);
+                  }
+                  if (!f && rootH) {
+                    const res = await resolveLocalFileInRoot(rootH, entry.rec, null, (entry.source === 'local' && info) ? info.depth + 1 : 0);
+                    f = await res.fileHandle.getFile();
+                  }
+                }
+                if (!f) throw new Error(`Could not read "${entry.name}".`);
+                fetchedFiles.push(f);
+              }
+
+              if (fetchedFiles.length === 1) {
+                const f = fetchedFiles[0];
+                const url = URL.createObjectURL(f);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = f.name;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 4000);
+                notify(`✓ Downloaded "${f.name}" — drag it into iCloud Drive or iCloud Photos!`);
+              } else {
+                if (!window.JSZip) throw new Error('ZIP helper is still loading — please try again in a second.');
+                icWebExportBtn.textContent = `Creating ZIP (${fetchedFiles.length} photos)...`;
+                const zip = new window.JSZip();
+                const usedNames = new Set();
+                for (let i = 0; i < fetchedFiles.length; i++) {
+                  const f = fetchedFiles[i];
+                  let nm = f.name || `photo_${i + 1}.jpg`;
+                  if (usedNames.has(nm.toLowerCase())) {
+                    const dot = nm.lastIndexOf('.');
+                    nm = dot > 0 ? `${nm.slice(0, dot)}_${i + 1}${nm.slice(dot)}` : `${nm}_${i + 1}`;
+                  }
+                  usedNames.add(nm.toLowerCase());
+                  zip.file(nm, f, { compression: 'STORE' });
+                }
+                const zBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+                const url = URL.createObjectURL(zBlob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `iCloud-Master-Photos-Backup-${new Date().toISOString().slice(0, 10)}.zip`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 6000);
+                notify(`✓ Downloaded ZIP with ${fetchedFiles.length} Master photos — unzip and upload to iCloud.com!`);
+              }
+              if (icWebLinksEl) icWebLinksEl.style.display = 'inline-flex';
+            } catch (err) {
+              if (err && err.name !== 'AbortError') {
+                setDestIcErr((err && err.message) || String(err || 'Could not download for iCloud.com'));
+              }
+            } finally {
+              icWebExportBtn.disabled = false;
+              icWebExportBtn.textContent = prevLbl;
+            }
+          };
+        }
+
         if (psTurboBtn) {
           psTurboBtn.onclick = () => {
             const plan = getCurrentPlan();
@@ -29575,12 +30566,18 @@
         startBtn.onclick = async () => {
           const useNasDest = Boolean(destNasChk.checked);
           const useGdDest = Boolean(destGdChk.checked);
-          if (!useNasDest && !useGdDest) {
-            notify('Check at least one destination (NAS / Local Folder or Google Drive).');
+          const useOdDest = Boolean(destOdChk && destOdChk.checked);
+          const useIcDest = Boolean(destIcChk && destIcChk.checked);
+          if (!useNasDest && !useGdDest && !useOdDest && !useIcDest) {
+            notify('Check at least one destination (NAS / Local Folder, Google Drive, OneDrive, or iCloud Drive).');
             return;
           }
           if (useNasDest && !destDirHandle) {
             notify('Click "Pick NAS / Folder..." first to choose your destination folder.');
+            return;
+          }
+          if (useIcDest && !icDirHandle) {
+            notify('Click "Pick iCloud Drive Folder..." first (or use "Download for iCloud.com Upload" if iCloud for Windows is not installed).');
             return;
           }
           const plan = getCurrentPlan();
@@ -29598,6 +30595,12 @@
           const workerCount = Math.max(1, Math.min(16, Number(workersSel && workersSel.value) || 8));
           const gdFolderName = (gdFolderInp.value || '').trim() || 'Family_History_Unique_Master';
           const skipAlreadyInDrive = Boolean(skipAlreadyGdChk.checked);
+          const odFolderName = (odFolderInp && odFolderInp.value ? odFolderInp.value : '').trim() || 'Family_History_Unique_Master';
+          const skipAlreadyInOd = Boolean(skipAlreadyOdChk && skipAlreadyOdChk.checked);
+          const icFolderName = (icFolderInp && icFolderInp.value ? icFolderInp.value : '').trim();
+          const icBaseDirParts = icFolderName
+            ? icFolderName.split(/[\\/]+/).map((s) => safeSeg(s, '')).filter(Boolean)
+            : [];
           const hub = window.CloudImportHub;
           const driveUtil = window.DriveSyncUtil;
 
@@ -29678,7 +30681,7 @@
                 const tenant = settings.microsoftTenant || 'consumers';
                 const fresh = await hub.tryRefreshOneDriveTokenSilently(cid, {
                   tenant,
-                  scope: actionMode === 'move' ? 'Files.ReadWrite User.Read' : 'Files.Read User.Read'
+                  scope: (useOdDest || actionMode === 'move') ? 'Files.ReadWrite User.Read' : 'Files.Read User.Read'
                 });
                 if (fresh) {
                   odToken = fresh;
@@ -29719,7 +30722,7 @@
           };
 
           const needsGdToken = useGdDest || plan.uniqueItems.some((x) => x.source === 'gdrive');
-          const needsOdToken = plan.uniqueItems.some((x) => x.source === 'onedrive' && x.rec && !x.rec.isLocalDiskCopy && x.rec.cloudId);
+          const needsOdToken = useOdDest || plan.uniqueItems.some((x) => x.source === 'onedrive' && x.rec && !x.rec.isLocalDiskCopy && x.rec.cloudId);
           const localDiskItems = plan.uniqueItems.filter((x) => x.source === 'local' && x.rec && (actionMode === 'move' || !x.rec.fileObj));
           const needsLocalDisk = localDiskItems.length > 0;
           if (needsLocalDisk) {
@@ -29731,7 +30734,7 @@
           const needsNasDisk = nasDiskItems.length > 0;
 
           const reverifyDest = Boolean(reverifyDestChk && reverifyDestChk.checked);
-          const ckptKey = getConsolidateCkptKey(useNasDest, destDirHandle, useGdDest, gdFolderName, layoutMode);
+          const ckptKey = getConsolidateCkptKey(useNasDest, destDirHandle, useGdDest, gdFolderName, layoutMode, useOdDest, odFolderName, useIcDest, icDirHandle, icFolderName);
           const ckptMap = (!reverifyDest) ? await loadConsolidateCheckpoint(ckptKey) : new Map();
 
           try {
@@ -29834,7 +30837,7 @@
               driveTokenFetchedAt = Date.now();
             }
             if (needsOdToken) {
-              odToken = (actionMode === 'move')
+              odToken = (useOdDest || actionMode === 'move')
                 ? await ensureOneDriveWriteToken()
                 : await ensureOneDriveReadToken(false);
               odTokenFetchedAt = Date.now();
@@ -29974,6 +30977,58 @@
           const gdFilesCache = new Map();
           const gdFilesPromiseCache = new Map();
           const ckptReservedGdByDir = new Map();
+          const odFilesCache = new Map();
+          const odFilesPromiseCache = new Map();
+          const icDirCache = new Map();
+          const icDirPromiseCache = new Map();
+          const icFilesCache = new Map();
+          const newlyUploadedGdRecords = [];
+          const newlyUploadedOdRecords = [];
+
+          const getIcDirAtPrefix = async (parts) => {
+            if (!parts || parts.length === 0) return icDirHandle;
+            let cur = icDirHandle;
+            let prefix = '';
+            for (let k = 0; k < parts.length; k++) {
+              const seg = parts[k];
+              prefix = prefix ? `${prefix}/${seg}` : seg;
+              const pKey = prefix;
+              if (icDirCache.has(pKey)) {
+                cur = icDirCache.get(pKey);
+                continue;
+              }
+              let p = icDirPromiseCache.get(pKey);
+              if (!p) {
+                const parent = cur;
+                p = withTimeout(
+                  parent.getDirectoryHandle(seg, { create: true }),
+                  45000,
+                  `Opening iCloud Drive folder "${pKey}"`
+                ).then((dirH) => {
+                  icDirCache.set(pKey, dirH);
+                  return dirH;
+                }).catch((err) => {
+                  icDirPromiseCache.delete(pKey);
+                  throw err;
+                });
+                icDirPromiseCache.set(pKey, p);
+              }
+              cur = await p;
+            }
+            return cur;
+          };
+
+          const getIcDirAndFiles = async (dirParts) => {
+            const pathKey = dirParts.join('/');
+            let dirHandle = pathKey ? icDirCache.get(pathKey) : icDirHandle;
+            if (!dirHandle) dirHandle = await getIcDirAtPrefix(dirParts);
+            let filesMap = icFilesCache.get(pathKey);
+            if (!filesMap) {
+              filesMap = new Map();
+              icFilesCache.set(pathKey, filesMap);
+            }
+            return { dirHandle, filesMap };
+          };
 
           let ckptDirtyCount = 0;
           let lastCkptFlushAt = Date.now();
@@ -30615,7 +31670,7 @@
                       : await ensureGoogleDriveToken(true);
                     driveTokenFetchedAt = Date.now();
                   } else if (reauthProvider === 'onedrive') {
-                    odToken = actionMode === 'move'
+                    odToken = (useOdDest || actionMode === 'move')
                       ? await ensureOneDriveWriteToken(true)
                       : await ensureOneDriveReadToken(true);
                     odTokenFetchedAt = Date.now();
@@ -30744,14 +31799,24 @@
 
               let nasNeedsWrite = false;
               let gdNeedsWrite = false;
+              let odNeedsWrite = false;
+              let icNeedsWrite = false;
               let nasTargetName = destInfo.fileName;
               let gdTargetName = destInfo.fileName;
+              let odTargetName = destInfo.fileName;
+              let icTargetName = destInfo.fileName;
               let nasCtx = null;
               let nasReservedKey = '';
               let gdFolderId = '';
               let gdFilesMap = null;
               let gdReservedKey = '';
               let gdUploadedId = '';
+              let odFilesMap = null;
+              let odReservedKey = '';
+              let odUploadedId = '';
+              let icCtx = null;
+              let icReservedKey = '';
+              let icFullDirParts = [];
               let fileObj = null;
               let heldBytes = 0;
               let cachedSrcQuickSig = '';
@@ -30910,7 +31975,101 @@
                   }
                 }
 
-                if (!nasNeedsWrite && !gdNeedsWrite) {
+                if (useOdDest) {
+                  if (skipAlreadyInOd && entry.source === 'onedrive') {
+                    odNeedsWrite = false;
+                  } else {
+                    const odDirKey = [odFolderName, ...destInfo.dirParts].filter(Boolean).join('/');
+                    if (!odFilesCache.has(odDirKey)) {
+                      if (!odFilesPromiseCache.has(odDirKey)) {
+                        const listPromise = withOneDriveRetry((tok) =>
+                          hub.listOneDriveFolderFilesMap(tok, odDirKey, stopSig)
+                        ).then((folderFiles) => {
+                          odFilesCache.set(odDirKey, folderFiles);
+                          return folderFiles;
+                        }).catch((err) => {
+                          odFilesPromiseCache.delete(odDirKey);
+                          throw err;
+                        });
+                        odFilesPromiseCache.set(odDirKey, listPromise);
+                      }
+                      await odFilesPromiseCache.get(odDirKey);
+                    }
+                    odFilesMap = odFilesCache.get(odDirKey);
+                    const existingOd = odFilesMap.get(destInfo.fileName.toLowerCase());
+                    const odSiblings = existingOd
+                      ? (Array.isArray(existingOd.siblings) ? existingOd.siblings : [existingOd])
+                      : [];
+                    let matchedOd = null;
+                    for (let s = 0; s < odSiblings.length; s++) {
+                      const sib = odSiblings[s];
+                      if (!sib || sib.pending) continue;
+                      if (effectiveSize > 0 && sib.size > 0 && sib.size === effectiveSize) {
+                        matchedOd = sib;
+                        break;
+                      }
+                    }
+                    if (matchedOd) {
+                      odNeedsWrite = false;
+                      odTargetName = matchedOd.name || destInfo.fileName;
+                      odUploadedId = matchedOd.id || '';
+                    } else {
+                      odNeedsWrite = true;
+                      if (existingOd) odTargetName = resolveUniqueTargetName(odFilesMap, destInfo.fileName);
+                      odReservedKey = odTargetName.toLowerCase();
+                      odFilesMap.set(odReservedKey, { id: '', name: odTargetName, size: effectiveSize, pending: true });
+                    }
+                  }
+                }
+
+                if (useIcDest && icDirHandle) {
+                  icFullDirParts = [...icBaseDirParts, ...destInfo.dirParts];
+                  icCtx = await nasMetaSem.run(() => getIcDirAndFiles(icFullDirParts));
+                  const icPathKey = `ic:${icFullDirParts.join('/')}`;
+                  let existingIc = await probeNasFile(icCtx.dirHandle, icPathKey, icCtx.filesMap, destInfo.fileName, true);
+                  existingIc = icCtx.filesMap.get(destInfo.fileName.toLowerCase()) || existingIc;
+                  if (await isNasContentMatch(existingIc)) {
+                    icNeedsWrite = false;
+                  } else if (!existingIc) {
+                    icNeedsWrite = true;
+                    icTargetName = destInfo.fileName;
+                    icReservedKey = icTargetName.toLowerCase();
+                    icCtx.filesMap.set(icReservedKey, { name: icTargetName, size: effectiveSize, pending: true });
+                  } else {
+                    const dot = destInfo.fileName.lastIndexOf('.');
+                    const base = dot > 0 ? destInfo.fileName.slice(0, dot) : destInfo.fileName;
+                    const ext = dot > 0 ? destInfo.fileName.slice(dot) : '';
+                    let resolvedIc = false;
+                    for (let n = 2; n <= 99; n++) {
+                      const cand = `${base}_${n}${ext}`;
+                      const candKey = cand.toLowerCase();
+                      let candHit = await probeNasFile(icCtx.dirHandle, icPathKey, icCtx.filesMap, cand, true);
+                      candHit = icCtx.filesMap.get(candKey) || candHit;
+                      if (await isNasContentMatch(candHit)) {
+                        icNeedsWrite = false;
+                        icTargetName = cand;
+                        resolvedIc = true;
+                        break;
+                      }
+                      if (!candHit && !icCtx.filesMap.has(candKey)) {
+                        icNeedsWrite = true;
+                        icTargetName = cand;
+                        icReservedKey = candKey;
+                        icCtx.filesMap.set(icReservedKey, { name: icTargetName, size: effectiveSize, pending: true });
+                        resolvedIc = true;
+                        break;
+                      }
+                    }
+                    if (!resolvedIc) {
+                      icNeedsWrite = true;
+                      icTargetName = `${base}_${Date.now()}${ext}`;
+                      icReservedKey = icTargetName.toLowerCase();
+                      icCtx.filesMap.set(icReservedKey, { name: icTargetName, size: effectiveSize, pending: true });
+                    }
+                  }
+                }
+
+                if (!nasNeedsWrite && !gdNeedsWrite && !odNeedsWrite && !icNeedsWrite) {
                   skipped++;
                   processedCount++;
                   consecutiveFailures = 0;
@@ -30921,6 +32080,9 @@
                     n: useNasDest ? nasTargetName : '',
                     g: useGdDest ? gdTargetName : '',
                     gid: gdUploadedId || '',
+                    o: useOdDest ? odTargetName : '',
+                    oid: odUploadedId || '',
+                    ic: useIcDest ? icTargetName : '',
                     mv: actionMode === 'move' ? 1 : 0
                   });
                   ckptDirtyCount++;
@@ -30981,12 +32143,83 @@
                         };
                         upEntry.siblings = [upEntry];
                         gdFilesMap.set(gdReservedKey, upEntry);
+                        const gdDispPath = ['My Drive', gdFolderName, ...destInfo.dirParts].join(' / ');
+                        newlyUploadedGdRecords.push({
+                          isCloudFile: true,
+                          provider: 'gdrive',
+                          source: 'gdrive',
+                          cloudId: up.id,
+                          id: up.id,
+                          name: gdTargetName,
+                          size: Number(up.size) || fileSizeBytes,
+                          type: (fileObj && fileObj.type) || 'image/jpeg',
+                          lastModified: entry.lastModified || Date.now(),
+                          md5Checksum: (up.md5Checksum || cachedSrcMd5 || '').toLowerCase(),
+                          path: gdDispPath,
+                          webkitRelativePath: ['My Drive', gdFolderName, ...destInfo.dirParts, gdTargetName].join('/')
+                        });
                       } else if (gdFilesMap && gdReservedKey) {
                         const prev = gdFilesMap.get(gdReservedKey);
                         if (prev && prev.pending) gdFilesMap.delete(gdReservedKey);
                       }
                       gdReservedKey = '';
                     })());
+                  }
+                  if (odNeedsWrite && odFilesMap) {
+                    writeTasks.push((async () => {
+                      const odRel = [...destInfo.dirParts, odTargetName].join('/');
+                      const up = await withOneDriveRetry((tok) =>
+                        hub.uploadFileToOneDrive(tok, odFolderName, odRel, fileObj, stopSig)
+                      );
+                      if (up && up.id) {
+                        odUploadedId = up.id;
+                        const hashes = (up.file && up.file.hashes) || {};
+                        const upEntry = {
+                          id: up.id,
+                          name: odTargetName,
+                          size: Number(up.size) || fileSizeBytes,
+                          sha1Hash: (hashes.sha1Hash || '').toLowerCase(),
+                          quickXorHash: hashes.quickXorHash || ''
+                        };
+                        upEntry.siblings = [upEntry];
+                        odFilesMap.set(odReservedKey, upEntry);
+                        const odDispPath = [odFolderName, ...destInfo.dirParts].filter(Boolean).join('/');
+                        newlyUploadedOdRecords.push({
+                          isCloudFile: true,
+                          provider: 'onedrive',
+                          source: 'onedrive',
+                          cloudId: up.id,
+                          id: up.id,
+                          name: odTargetName,
+                          size: Number(up.size) || fileSizeBytes,
+                          type: (fileObj && fileObj.type) || 'image/jpeg',
+                          lastModified: entry.lastModified || Date.now(),
+                          sha1Hash: hashes.sha1Hash || '',
+                          quickXorHash: hashes.quickXorHash || '',
+                          path: odDispPath,
+                          webkitRelativePath: `${odDispPath}/${odTargetName}`
+                        });
+                      } else if (odFilesMap && odReservedKey) {
+                        const prev = odFilesMap.get(odReservedKey);
+                        if (prev && prev.pending) odFilesMap.delete(odReservedKey);
+                      }
+                      odReservedKey = '';
+                    })());
+                  }
+                  if (icNeedsWrite && icCtx) {
+                    writeTasks.push(nasWriteSem.run(async () => {
+                      await withTimeout((async () => {
+                        const dstHandle = await icCtx.dirHandle.getFileHandle(icTargetName, { create: true });
+                        const writable = await dstHandle.createWritable({ keepExistingData: false });
+                        try {
+                          await writable.write(fileObj);
+                        } finally {
+                          try { await writable.close(); } catch (_) {}
+                        }
+                      })(), 90000, `Writing "${icTargetName}" to iCloud Drive`);
+                      icCtx.filesMap.set(icReservedKey, { name: icTargetName, size: fileSizeBytes, pending: false });
+                      icReservedKey = '';
+                    }));
                   }
                   if (writeTasks.length > 0) {
                     await Promise.all(writeTasks);
@@ -31033,6 +32266,9 @@
                     n: useNasDest ? nasTargetName : '',
                     g: useGdDest ? gdTargetName : '',
                     gid: gdUploadedId || '',
+                    o: useOdDest ? odTargetName : '',
+                    oid: odUploadedId || '',
+                    ic: useIcDest ? icTargetName : '',
                     mv: actionMode === 'move' ? 1 : 0
                   });
                   ckptDirtyCount++;
@@ -31047,6 +32283,14 @@
                 if (gdReservedKey && gdFilesMap) {
                   const curGd = gdFilesMap.get(gdReservedKey);
                   if (curGd && curGd.pending) gdFilesMap.delete(gdReservedKey);
+                }
+                if (odReservedKey && odFilesMap) {
+                  const curOd = odFilesMap.get(odReservedKey);
+                  if (curOd && curOd.pending) odFilesMap.delete(odReservedKey);
+                }
+                if (icReservedKey && icCtx && icCtx.filesMap) {
+                  const curIc = icCtx.filesMap.get(icReservedKey);
+                  if (curIc && curIc.pending) icCtx.filesMap.delete(icReservedKey);
                 }
                 if (stopRequested || (itemErr && itemErr.isStopped)) break;
                 const rawErrMsg = itemErr && itemErr.message ? itemErr.message : String(itemErr);
@@ -31224,12 +32468,52 @@
 
           if (movedRemoveDrive.size > 0 && Array.isArray(photoLibraryIndex.gdrive)) {
             photoLibraryIndex.gdrive = photoLibraryIndex.gdrive.filter((r) => !movedRemoveDrive.has(String(r.cloudId || r.id || '')));
-            if (typeof saveGdriveIndexToDb === 'function') await saveGdriveIndexToDb(photoLibraryIndex.gdrive, photoLibraryIndex.gdriveFolderName || 'My Drive');
           }
+          if (newlyUploadedGdRecords.length > 0) {
+            const existingGd = Array.isArray(photoLibraryIndex.gdrive) ? photoLibraryIndex.gdrive : [];
+            const gdById = new Set(existingGd.map((r) => String((r && (r.cloudId || r.id)) || '')));
+            const mergedGd = existingGd.slice();
+            for (let i = 0; i < newlyUploadedGdRecords.length; i++) {
+              const nr = newlyUploadedGdRecords[i];
+              const cid = String((nr && (nr.cloudId || nr.id)) || '');
+              if (cid && !gdById.has(cid)) {
+                gdById.add(cid);
+                mergedGd.push(nr);
+              }
+            }
+            photoLibraryIndex.gdrive = mergedGd;
+            if (typeof recordGatheredSource === 'function') {
+              recordGatheredSource('gdrive', { label: 'Google Drive', count: mergedGd.length });
+            }
+          }
+          if ((movedRemoveDrive.size > 0 || newlyUploadedGdRecords.length > 0) && typeof saveGdriveIndexToDb === 'function') {
+            await saveGdriveIndexToDb(photoLibraryIndex.gdrive, photoLibraryIndex.gdriveFolderName || 'My Drive');
+          }
+
           if (movedRemoveOd.size > 0 && Array.isArray(photoLibraryIndex.onedrive)) {
             photoLibraryIndex.onedrive = photoLibraryIndex.onedrive.filter((r) => !movedRemoveOd.has(String(r.cloudId || r.id || '')));
-            if (typeof saveOnedriveIndexToDb === 'function') await saveOnedriveIndexToDb(photoLibraryIndex.onedrive, photoLibraryIndex.onedriveFolderName || 'OneDrive');
           }
+          if (newlyUploadedOdRecords.length > 0) {
+            const existingOd = Array.isArray(photoLibraryIndex.onedrive) ? photoLibraryIndex.onedrive : [];
+            const odById = new Set(existingOd.map((r) => String((r && (r.cloudId || r.id)) || '')));
+            const mergedOd = existingOd.slice();
+            for (let i = 0; i < newlyUploadedOdRecords.length; i++) {
+              const nr = newlyUploadedOdRecords[i];
+              const cid = String((nr && (nr.cloudId || nr.id)) || '');
+              if (cid && !odById.has(cid)) {
+                odById.add(cid);
+                mergedOd.push(nr);
+              }
+            }
+            photoLibraryIndex.onedrive = mergedOd;
+            if (typeof recordGatheredSource === 'function') {
+              recordGatheredSource('onedrive', { label: 'Microsoft OneDrive', count: mergedOd.length });
+            }
+          }
+          if ((movedRemoveOd.size > 0 || newlyUploadedOdRecords.length > 0) && typeof saveOnedriveIndexToDb === 'function') {
+            await saveOnedriveIndexToDb(photoLibraryIndex.onedrive, photoLibraryIndex.onedriveFolderName || 'OneDrive');
+          }
+
           if (movedRemoveLocal.size > 0 && Array.isArray(photoLibraryIndex.local)) {
             photoLibraryIndex.local = photoLibraryIndex.local.filter((r) => !movedRemoveLocal.has(r.id));
             if (typeof saveLocalIndexToDb === 'function') await saveLocalIndexToDb(photoLibraryIndex.local, photoLibraryIndex.localFolderName || 'Local Folder');
@@ -31238,7 +32522,7 @@
             photoLibraryIndex.nas = photoLibraryIndex.nas.filter((r) => !movedRemoveNas.has(r.id));
             if (typeof saveNasIndexToDb === 'function') await saveNasIndexToDb(photoLibraryIndex.nas, photoLibraryIndex.nasFolderName || 'NAS', photoLibraryIndex.nasLabel || 'NAS');
           }
-          if (movedRemoveDrive.size + movedRemoveOd.size + movedRemoveLocal.size + movedRemoveNas.size > 0) {
+          if (movedRemoveDrive.size + movedRemoveOd.size + movedRemoveLocal.size + movedRemoveNas.size + newlyUploadedGdRecords.length + newlyUploadedOdRecords.length > 0) {
             photoLibraryIndex.indexVersion++;
             render();
           }

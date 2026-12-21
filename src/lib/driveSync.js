@@ -517,6 +517,8 @@ export async function uploadFileToDrive(token, rootFolderId, relPath, file, fold
     parents: [parentId]
   };
 
+  const uploadTimeoutMs = Math.max(120000, Math.min(900000, 90000 + Math.ceil((uploadBlob.size || 0) / (64 * 1024)) * 1000));
+
   let attempt = 0;
   while (true) {
     if (signal?.aborted) throw makeAbortError();
@@ -533,7 +535,7 @@ export async function uploadFileToDrive(token, rootFolderId, relPath, file, fold
           headers: { Authorization: `Bearer ${token}` },
           body: form
         },
-        120000,
+        uploadTimeoutMs,
         signal
       );
     } catch (netErr) {

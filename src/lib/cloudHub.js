@@ -1388,6 +1388,215 @@ export async function deleteOneDriveFile(token, itemId, signal = null) {
   throw err;
 }
 
+function sanitizeOneDriveSegment(seg) {
+  return String(seg || '').trim().replace(/[:*?"<>|\\]/g, '_');
+}
+
+function encodeOneDriveGraphPath(relPath) {
+  return String(relPath || '')
+    .split('/')
+    .map((s) => sanitizeOneDriveSegment(s))
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join('/');
+}
+
+export async function listOneDriveFolderFilesMap(token, folderRelPath, signal = null) {
+  const byNameLower = new Map();
+  if (!token) return byNameLower;
+
+  const encodedPath = encodeOneDriveGraphPath(folderRelPath);
+  let nextLink = encodedPath
+    ? `https://graph.microsoft.com/v1.0/me/drive/root:/${encodedPath}:/children?$select=id,name,size,file,folder&$top=999`
+    : 'https://graph.microsoft.com/v1.0/me/drive/root/children?$select=id,name,size,file,folder&$top=999';
+
+  while (nextLink) {
+    if (signal?.aborted) throw makeCloudAbortError();
+    const res = await fetchOneDriveWithRetry(
+      nextLink,
+      { headers: { Authorization: `Bearer ${token}` } },
+      45000,
+      signal
+    );
+    if (res.status === 404) {
+      return byNameLower;
+    }
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = new Error(`Could not list OneDrive folder (${res.status}): ${errText || res.statusText}`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    for (const item of (data.value || [])) {
+      if (!item || item.folder || !item.name) continue;
+      const key = item.name.trim().toLowerCase();
+      const entry = {
+        id: item.id,
+        name: item.name,
+        size: Number(item.size) || 0,
+        sha1Hash: (item.file?.hashes?.sha1Hash || '').toLowerCase(),
+        quickXorHash: item.file?.hashes?.quickXorHash || ''
+      };
+      const existing = byNameLower.get(key);
+      if (existing) {
+        if (!Array.isArray(existing.siblings)) existing.siblings = [existing];
+        existing.siblings.push(entry);
+      } else {
+        entry.siblings = [entry];
+        byNameLower.set(key, entry);
+      }
+    }
+    nextLink = data['@odata.nextLink'] || '';
+  }
+
+  return byNameLower;
+}
+
+export async function uploadFileToOneDrive(token, rootFolderName, relPath, file, signal = null) {
+  const segments = [
+    ...(rootFolderName ? String(rootFolderName).split('/') : []),
+    ...String(relPath || file?.name || 'photo.jpg').split('/')
+  ]
+    .map((s) => sanitizeOneDriveSegment(s))
+    .filter(Boolean);
+  const fileName = segments[segments.length - 1] || 'photo.jpg';
+  const encodedFull = segments.map((s) => encodeURIComponent(s)).join('/');
+
+  let uploadBlob = file instanceof Blob ? file : null;
+  if (!uploadBlob) {
+    try {
+      const buf = await file.arrayBuffer();
+      uploadBlob = new Blob([buf], { type: file?.type || 'application/octet-stream' });
+    } catch (readErr) {
+      throw new Error(`Unreadable file ${fileName}: ${readErr?.message || 'cannot read bytes'}`);
+    }
+  }
+
+  const totalSize = Number(uploadBlob.size) || 0;
+
+  // Small-file fast path (<= 3.8 MB)
+  if (totalSize <= 3800000) {
+    const res = await fetchOneDriveWithRetry(
+      `https://graph.microsoft.com/v1.0/me/drive/root:/${encodedFull}:/content`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': uploadBlob.type || 'application/octet-stream'
+        },
+        body: uploadBlob
+      },
+      120000,
+      signal
+    );
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = new Error(`OneDrive upload failed for ${fileName} (${res.status}): ${errText || res.statusText}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  }
+
+  // Large-file chunked upload session (> 3.8 MB)
+  const sessRes = await fetchOneDriveWithRetry(
+    `https://graph.microsoft.com/v1.0/me/drive/root:/${encodedFull}:/createUploadSession`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        item: {
+          '@microsoft.graph.conflictBehavior': 'replace',
+          name: fileName
+        }
+      })
+    },
+    45000,
+    signal
+  );
+  if (!sessRes.ok) {
+    const errText = await sessRes.text().catch(() => '');
+    const err = new Error(`Could not create OneDrive upload session for ${fileName} (${sessRes.status}): ${errText || sessRes.statusText}`);
+    err.status = sessRes.status;
+    throw err;
+  }
+  const sessData = await sessRes.json();
+  const uploadUrl = sessData && sessData.uploadUrl;
+  if (!uploadUrl) {
+    throw new Error(`OneDrive upload session did not return an uploadUrl for ${fileName}.`);
+  }
+
+  const CHUNK_SIZE = 10 * 320 * 1024; // 3,276,800 bytes (exact multiple of 320 KiB)
+  let offset = 0;
+
+  while (offset < totalSize) {
+    if (signal?.aborted) {
+      fetch(uploadUrl, { method: 'DELETE' }).catch(() => {});
+      throw makeCloudAbortError();
+    }
+    const end = Math.min(offset + CHUNK_SIZE, totalSize) - 1;
+    const chunkBlob = uploadBlob.slice(offset, end + 1);
+
+    let chunkRes = null;
+    let attempt = 0;
+    while (true) {
+      if (signal?.aborted) {
+        fetch(uploadUrl, { method: 'DELETE' }).catch(() => {});
+        throw makeCloudAbortError();
+      }
+      try {
+        // Do NOT send Authorization header to pre-authenticated uploadUrl
+        chunkRes = await fetchCloudWithTimeout(
+          uploadUrl,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Range': `bytes ${offset}-${end}/${totalSize}`
+            },
+            body: chunkBlob
+          },
+          180000,
+          signal
+        );
+      } catch (netErr) {
+        if (signal?.aborted || attempt >= 3) {
+          fetch(uploadUrl, { method: 'DELETE' }).catch(() => {});
+          throw netErr;
+        }
+        await sleepCloudAbortable(Math.min(10000, 700 * Math.pow(2, attempt)) + Math.floor(Math.random() * 350), signal);
+        attempt++;
+        continue;
+      }
+
+      if ((chunkRes.status === 429 || chunkRes.status >= 500) && attempt < 3) {
+        await sleepCloudAbortable(parseCloudRetryAfterMs(chunkRes, attempt, 700), signal);
+        attempt++;
+        continue;
+      }
+      break;
+    }
+
+    if (chunkRes.status === 200 || chunkRes.status === 201) {
+      return await chunkRes.json();
+    }
+    if (chunkRes.status === 202) {
+      offset = end + 1;
+      continue;
+    }
+    const errText = await chunkRes.text().catch(() => '');
+    fetch(uploadUrl, { method: 'DELETE' }).catch(() => {});
+    const err = new Error(`OneDrive chunk upload failed for ${fileName} (${chunkRes.status}): ${errText || chunkRes.statusText}`);
+    err.status = chunkRes.status;
+    throw err;
+  }
+
+  throw new Error(`OneDrive chunked upload ended unexpectedly for ${fileName}.`);
+}
+
 export async function fetchOneDriveThumbnailLinks(token, itemIds, options = {}) {
   const cleanIds = Array.from(new Set((itemIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
   const resultMap = new Map();
